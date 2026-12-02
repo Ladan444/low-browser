@@ -47,8 +47,8 @@ jobs:
           grep -n -i -E '\.rs:[0-9]+:[0-9]+: (error|warning)' test.log | cut -c1-300 | sed 's/^/::error::/' | head -20 || true
           grep -n -i -E 'panicked|FAILED|test result: FAILED|failures:' test.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
           grep -n -i -E 'error' test.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
-          echo "::error::---- сводка: $(grep -c -i error test.log) строк с error ----"
-          grep -q -i -E 'error|panicked|FAILED' test.log && exit 1 || exit 0
+          echo "::error::---- сводка: $(grep -c -i -E '\berror\b' test.log) строк с error ----"
+          grep -q -i -E '\berror\b|panicked|FAILED' test.log && exit 1 || exit 0
 
   build:
     name: Сборка ${{ matrix.os }}
@@ -90,7 +90,7 @@ jobs:
         run: |
           grep -n -i -E '\.rs:[0-9]+:[0-9]+: (error|warning)' build.log | cut -c1-300 | sed 's/^/::error::/' | head -20 || true
           grep -n -i -E '^error' build.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
-          grep -q -i -E 'error' build.log && exit 1 || exit 0
+          grep -q -i -E '\berror\b' build.log && exit 1 || exit 0
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

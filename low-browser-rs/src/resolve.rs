@@ -19,22 +19,6 @@ impl SearchEngine {
         }
     }
 
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::DuckDuckGo => "duckduckgo",
-            Self::Google => "google",
-            Self::Brave => "brave",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::DuckDuckGo => "DuckDuckGo",
-            Self::Google => "Google",
-            Self::Brave => "Brave Search",
-        }
-    }
-
     pub fn query_url(self, query: &str) -> String {
         let q = percent_encode(query);
         match self {
