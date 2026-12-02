@@ -45,10 +45,12 @@ jobs:
         run: |
           # Превращаем лог в аннотации — через API они читаются с этой машины.
           grep -n -i -E '\.rs:[0-9]+:[0-9]+: (error|warning)' test.log | cut -c1-300 | sed 's/^/::error::/' | head -20 || true
-          grep -n -i -E 'panicked|FAILED|test result: FAILED|failures:' test.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
-          grep -n -i -E 'error' test.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
-          echo "::error::---- сводка: $(grep -c -i -E '\berror\b' test.log) строк с error ----"
-          grep -q -i -E '\berror\b|panicked|FAILED' test.log && exit 1 || exit 0
+          grep -n -E 'panicked|^failures|test result: FAILED' test.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
+          grep -n -i -E '\berror\b' test.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
+          fail=0
+          grep -q -i -E '\berror\b|\bpanicked\b' test.log && fail=1
+          grep -q -E 'test result: FAILED|^failures' test.log && fail=1
+          exit $fail
 
   build:
     name: Сборка ${{ matrix.os }}
@@ -88,8 +90,8 @@ jobs:
         working-directory: low-browser-rs
         shell: bash
         run: |
-          grep -n -i -E '\.rs:[0-9]+:[0-9]+: (error|warning)' build.log | cut -c1-300 | sed 's/^/::error::/' | head -20 || true
-          grep -n -i -E '^error' build.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
+          grep -n -i -E '\.rs:[0-9]+:[0-9]+: error' build.log | cut -c1-300 | sed 's/^/::error::/' | head -20 || true
+          grep -n -i -E '\berror\b' build.log | cut -c1-300 | sed 's/^/::error::/' | head -10 || true
           grep -q -i -E '\berror\b' build.log && exit 1 || exit 0
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
