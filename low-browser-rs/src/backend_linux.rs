@@ -12,7 +12,8 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 
-use wry::dpi::{LogicalSize, Rect};
+use wry::dpi::LogicalSize;
+use wry::Rect;
 use wry::{WebContext, WebViewBuilderExtUnix};
 use gtk::prelude::*;
 
@@ -116,8 +117,6 @@ pub fn run(session: String) -> ! {
             _ => {}
         }
     });
-
-    std::process::exit(0);
 }
 
 /// Создаёт webview внутри gtk::Fixed; WebContext общий у всех вкладок.

@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use wry::dpi::{LogicalPosition, LogicalSize, Rect};
+use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::Rect;
 
 use crate::model::AppEvent;
 use crate::pages::{self, PageCtx};

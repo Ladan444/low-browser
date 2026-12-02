@@ -6,7 +6,8 @@ use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
-use wry::dpi::{LogicalSize, Rect};
+use wry::dpi::LogicalSize;
+use wry::Rect;
 use wry::WebContext;
 
 use crate::engine::{
