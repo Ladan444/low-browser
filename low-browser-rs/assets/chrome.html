@@ -303,6 +303,9 @@
     if (e.key === '/') { e.preventDefault(); window.__low.focusAddress(); }
     else if (e.key === '?') { e.preventDefault(); send({ cmd: 'open', value: 'low://keys' }); }
   });
+
+  // Сообщаем ядру, что оболочка готова — оно шлёт свежее состояние.
+  send({ cmd: 'chrome-ready' });
 })();
 </script>
 </body>

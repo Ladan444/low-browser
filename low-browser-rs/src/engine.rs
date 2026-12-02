@@ -418,6 +418,10 @@ impl Engine {
                 self.navigate_url(home);
                 CommandOutcome::Done
             }
+            "chrome-ready" => {
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
             "toggle-bookmark" => {
                 self.toggle_active_bookmark();
                 CommandOutcome::Done
