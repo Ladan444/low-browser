@@ -7,6 +7,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 use wry::dpi::{LogicalSize, Rect};
+use wry::WebContext;
 
 use crate::engine::{
     build_chrome_builder, build_tab_builder, ChildSpawner, CommandOutcome, Engine, SpawnCtx,
@@ -23,9 +24,10 @@ pub fn run(session: String) -> ! {
     std::process::exit(0);
 }
 
-/// Создаёт дочерние webview внутри окна winit; владеет окном, чтобы webview прожили.
+/// Создаёт дочерние webview внутри окна winit; владеет окном и общим WebContext.
 struct WinitSpawner {
     window: Window,
+    web_context: WebContext,
 }
 
 impl ChildSpawner for WinitSpawner {
@@ -41,7 +43,8 @@ impl ChildSpawner for WinitSpawner {
         bounds: Rect,
         visible: bool,
     ) -> wry::Result<wry::WebView> {
-        build_tab_builder(ctx, tab_id, url, bounds, visible).build_as_child(&self.window)
+        let builder = wry::WebViewBuilder::new_with_web_context(&mut self.web_context);
+        build_tab_builder(ctx, builder, tab_id, url, bounds, visible).build_as_child(&self.window)
     }
 }
 
@@ -86,7 +89,8 @@ impl ApplicationHandler<AppEvent> for App {
             let _ = proxy.send_event(event);
         });
 
-        let spawner = WinitSpawner { window };
+        let web_context = WebContext::new(Some(crate::store::config_dir().join("webview")));
+        let spawner = WinitSpawner { window, web_context };
         let mut engine = Engine::new(Box::new(spawner), session, proxy_arc);
 
         if let Err(error) = engine.start(logical.width.max(1.0), logical.height.max(1.0)) {

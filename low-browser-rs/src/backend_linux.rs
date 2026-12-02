@@ -13,7 +13,8 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 
 use wry::dpi::{LogicalSize, Rect};
-use wry::WebViewBuilderExtUnix;
+use wry::{WebContext, WebViewBuilderExtUnix};
+use gtk::prelude::*;
 
 use crate::engine::{
     build_chrome_builder, build_tab_builder, ChildSpawner, CommandOutcome, Engine, SpawnCtx,
@@ -61,7 +62,8 @@ pub fn run(session: String) -> ! {
         let _ = proxy.send_event(event);
     });
 
-    let spawner = GtkSpawner { fixed };
+    let web_context = WebContext::new(Some(crate::store::config_dir().join("webview")));
+    let spawner = GtkSpawner { fixed, web_context };
     let mut engine = Engine::new(Box::new(spawner), session, proxy_arc);
     if let Err(error) = engine.start(logical.width.max(1.0), logical.height.max(1.0)) {
         eprintln!("Ошибка: не удалось создать webview: {error}");
@@ -118,9 +120,10 @@ pub fn run(session: String) -> ! {
     std::process::exit(0);
 }
 
-/// Создаёт webview внутри gtk::Fixed.
+/// Создаёт webview внутри gtk::Fixed; WebContext общий у всех вкладок.
 struct GtkSpawner {
     fixed: gtk::Fixed,
+    web_context: WebContext,
 }
 
 impl ChildSpawner for GtkSpawner {
@@ -136,6 +139,7 @@ impl ChildSpawner for GtkSpawner {
         bounds: Rect,
         visible: bool,
     ) -> wry::Result<wry::WebView> {
-        build_tab_builder(ctx, tab_id, url, bounds, visible).build_gtk(&self.fixed)
+        let builder = wry::WebViewBuilder::new_with_web_context(&mut self.web_context);
+        build_tab_builder(ctx, builder, tab_id, url, bounds, visible).build_gtk(&self.fixed)
     }
 }

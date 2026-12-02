@@ -2,7 +2,7 @@
 //! Ничего не знает про winit/tao — только про webview и состояние.
 
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use wry::dpi::{LogicalPosition, LogicalSize, Rect};
@@ -25,6 +25,8 @@ pub struct SpawnCtx {
     pub session: Arc<String>,
     pub tab_count: Arc<std::sync::atomic::AtomicUsize>,
     pub blocklist_size: usize,
+    /// true, если custom-протокол low уже зарегистрирован в общем контексте.
+    pub protocol_registered: Arc<AtomicBool>,
 }
 
 /// Создание дочерних webview реализуется платформой (build_as_child / build_gtk).
@@ -83,8 +85,10 @@ fn content_bounds(width: f64, height: f64) -> Rect {
 }
 
 /// Общий конструктор для вкладочных (не chrome) webview.
+/// Базовый builder передаётся платформой (с общим WebContext).
 pub fn build_tab_builder<'a>(
     ctx: &SpawnCtx,
+    builder: wry::WebViewBuilder<'a>,
     tab_id: u64,
     url: &str,
     bounds: Rect,
@@ -102,7 +106,7 @@ pub fn build_tab_builder<'a>(
     let protocol_tabs = Arc::clone(&ctx.tab_count);
     let protocol_blocklist_size = ctx.blocklist_size;
 
-    wry::WebViewBuilder::new()
+    let builder = builder
         .with_url(url)
         .with_bounds(bounds)
         .with_visible(visible)
@@ -137,7 +141,10 @@ pub fn build_tab_builder<'a>(
             }
             wry::NewWindowResponse::Deny
         })
-        .with_asynchronous_custom_protocol("low".into(), move |_id, req, responder| {
+        ;
+    // Общий WebContext: протокол регистрируется ОДИН раз на всех вкладках.
+    if !ctx.protocol_registered.swap(true, Ordering::SeqCst) {
+        return builder.with_asynchronous_custom_protocol("low".into(), move |_id, req, responder| {
             let url = req.uri().to_string();
             let store = protocol_store.lock().unwrap_or_else(|p| p.into_inner());
             let ctx = PageCtx {
@@ -162,7 +169,9 @@ pub fn build_tab_builder<'a>(
                         .expect("valid fallback response")
                 });
             responder.respond(response);
-        })
+        });
+    }
+    builder
 }
 
 /// Общий конструктор оболочки (адресной строки и вкладок).
@@ -204,6 +213,7 @@ impl Engine {
                 session: Arc::new(session),
                 tab_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 blocklist_size,
+                protocol_registered: Arc::new(AtomicBool::new(false)),
             },
             spawner,
             chrome: None,
@@ -248,6 +258,7 @@ impl Engine {
             title: crate::pages::page_title(&url).unwrap_or_else(|| title_fallback(&url)),
             view,
         });
+        self.active = id;
         self.ctx.tab_count.store(self.tabs.len(), Ordering::Relaxed);
         let title = self.active_tab().map(|t| t.title.clone()).unwrap_or_default();
         lock_store(&self.ctx.store).push_history(&title, &url);
