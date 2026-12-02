@@ -1,0 +1,79 @@
+//! LOW-BROWSER — тихий терминальный браузер на чистом Rust.
+//! Родной брат low-cli-agent: тот же котик, тот же low:~$, та же честность.
+//!
+//! Рендеринг страницы выполняет системный движок ОС через wry
+//! (WebView2 на Windows — Chromium; WKWebView на macOS; WebKitGTK на Linux).
+//! Весь интерфейс, вкладки, история, закладки и блокировка — на Rust.
+
+mod assets;
+mod engine;
+mod model;
+mod pages;
+mod privacy;
+mod resolve;
+mod store;
+
+#[cfg(target_os = "linux")]
+mod backend_linux;
+#[cfg(not(target_os = "linux"))]
+mod backend_winit;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn session_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("LW-{:06X}", (nanos % 0xFF_FFFF) as u64)
+}
+
+fn print_help() {
+    println!(
+        "LOW-BROWSER v{VERSION} — тихий терминальный браузер\n\n\
+         Использование: low-browser [--portable] [--help] [--version]\n\n\
+         --portable   хранить данные в подпапке data/ рядом с исполняемым файлом\n\
+         --help       эта справка\n\
+         --version    версия\n\n\
+         Каталог данных: %APPDATA%\\low-browser (Windows),\n\
+                         ~/Library/Application Support/low-browser (macOS),\n\
+                         ~/.local/share/low-browser (Linux),\n\
+                         либо LOW_BROWSER_DATA, либо data/ рядом с .exe.\n\n\
+         Справка внутри браузера: введите /help в адресной строке."
+    );
+}
+
+fn main() {
+    let mut portable = false;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--portable" => portable = true,
+            "--help" | "-h" => {
+                print_help();
+                return;
+            }
+            "--version" | "-V" => {
+                println!("low-browser {VERSION}");
+                return;
+            }
+            other => {
+                eprintln!("Ошибка: неизвестный параметр {other}. См. --help");
+                std::process::exit(2);
+            }
+        }
+    }
+    if portable {
+        // Переносимый режим: данные рядом с исполняемым файлом.
+        // Безопасно вызывать ДО первого обращения к каталогу данных.
+        std::env::set_var("LOW_BROWSER_PORTABLE", "1");
+    }
+
+    let session = session_id();
+
+    #[cfg(target_os = "linux")]
+    backend_linux::run(session);
+    #[cfg(not(target_os = "linux"))]
+    backend_winit::run(session);
+}

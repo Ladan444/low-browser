@@ -1,0 +1,32 @@
+[package]
+name = "low-browser"
+version = "0.3.0"
+description = "Тихий терминальный браузер на чистом Rust — родной брат low-cli-agent"
+authors = ["Ladan444"]
+edition = "2021"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+keywords = ["browser", "terminal", "minimal"]
+
+[dependencies]
+wry = "0.58"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+url = "2"
+http = "1"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+winit = "0.30"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tao = "0.38"
+gtk = "0.19"
+
+[profile.release]
+# Минимальный размер и расход памяти: без сжатия отладочной информации,
+# с полным LTO и одним блоком кодогенерации.
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"

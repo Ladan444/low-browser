@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LOW-BROWSER</title>
+<style>
+  :root {
+    --bg: #121714;
+    --rail: #171d19;
+    --line: #263028;
+    --line-soft: #1f2721;
+    --fg: #c3cec5;
+    --muted: #758576;
+    --accent: #86c79b;
+    --accent-soft: rgba(134, 199, 155, 0.12);
+    --danger: #c98a80;
+    --font: ui-monospace, "Cascadia Mono", "JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--bg); }
+  body {
+    display: flex;
+    flex-direction: column;
+    font-family: var(--font);
+    font-size: 12px;
+    color: var(--fg);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* Ряд вкладок */
+  .tabs {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 30px;
+    padding: 2px 8px 0;
+    background: var(--rail);
+    border-bottom: 1px solid var(--line-soft);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    max-width: 210px;
+    min-width: 90px;
+    padding: 0 6px 0 10px;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    font: inherit;
+    font-size: 11px;
+    cursor: default;
+    white-space: nowrap;
+  }
+  .tab:hover { color: var(--fg); background: rgba(255,255,255,0.02); }
+  .tab.active {
+    color: var(--fg);
+    background: var(--bg);
+    border-color: var(--line-soft);
+    border-bottom: 1px solid var(--bg);
+    margin-bottom: -1px;
+  }
+  .tab .glyph { color: var(--accent); font-size: 10px; }
+  .tab .title { overflow: hidden; text-overflow: ellipsis; }
+  .tab .close {
+    display: grid;
+    place-items: center;
+    width: 16px; height: 16px;
+    border: none; border-radius: 3px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit; font-size: 12px; line-height: 1;
+    cursor: pointer;
+  }
+  .tab .close:hover { color: var(--danger); background: rgba(201,138,128,0.12); }
+  .new-tab {
+    display: grid;
+    place-items: center;
+    width: 26px; height: 26px;
+    margin: 0 0 2px 2px;
+    border: none; border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit; font-size: 15px;
+    cursor: pointer;
+  }
+  .new-tab:hover { color: var(--accent); background: var(--accent-soft); }
+
+  /* Навигационная строка */
+  .navbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 36px;
+    padding: 0 8px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .nav-btn {
+    display: grid;
+    place-items: center;
+    width: 26px; height: 26px;
+    border: none; border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit; font-size: 15px;
+    cursor: pointer;
+  }
+  .nav-btn:hover { color: var(--fg); background: rgba(255,255,255,0.03); }
+  .nav-btn:disabled { opacity: 0.3; cursor: default; }
+  .home-btn { font-size: 14px; }
+
+  .address {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    height: 28px;
+    min-width: 0;
+    padding: 0 10px;
+    background: var(--rail);
+    border: 1px solid var(--line-soft);
+    border-radius: 6px;
+  }
+  .address:focus-within { border-color: var(--line); }
+  .prompt { color: var(--accent); font-size: 11px; }
+  #addr {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: none; outline: none;
+    background: transparent;
+    color: var(--fg);
+    font: inherit; font-size: 12px;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  #addr::placeholder { color: var(--muted); }
+
+  .star { font-size: 13px; }
+  .star.saved { color: var(--accent); }
+
+  /* Тихая строка статуса */
+  .statusline {
+    height: 12px;
+    padding: 0 10px;
+    border-top: 1px solid var(--line-soft);
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 9px;
+    line-height: 12px;
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0.85;
+  }
+  .statusline.show { color: var(--accent); opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="tabs" id="tabs" role="tablist" aria-label="Вкладки"></div>
+
+<form class="navbar" id="navbar" autocomplete="off">
+  <button type="button" class="nav-btn" id="back" title="Назад (Alt+←)" aria-label="Назад">‹</button>
+  <button type="button" class="nav-btn" id="forward" title="Вперёд (Alt+→)" aria-label="Вперёд">›</button>
+  <button type="button" class="nav-btn" id="reload" title="Обновить" aria-label="Обновить">⟳</button>
+  <button type="button" class="nav-btn home-btn" id="home" title="Домой (Alt+Home)" aria-label="Домой">⌂</button>
+  <label class="address" for="addr">
+    <span class="prompt">low:~$</span>
+    <input id="addr" name="addr" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="адрес, запрос или /команда — /help" aria-label="Адресная строка">
+  </label>
+  <button type="button" class="nav-btn star" id="star" title="Закладка (Alt+B)" aria-label="Закладка">☆</button>
+</form>
+
+<div class="statusline" id="status" role="status"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var tabsEl = document.getElementById('tabs');
+  var addrEl = document.getElementById('addr');
+  var starEl = document.getElementById('star');
+  var statusEl = document.getElementById('status');
+  var statusTimer = null;
+
+  function send(msg) {
+    window.ipc.postMessage(JSON.stringify(msg));
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  window.__low = {
+    state: null,
+    update: function (state) {
+      var addressFocused = document.activeElement === addrEl;
+      this.state = state;
+      renderTabs(state);
+      if (!addressFocused && addrEl.value !== state.url) addrEl.value = state.url || '';
+      addrEl.title = state.url || '';
+      starEl.textContent = state.bookmarked ? '★' : '☆';
+      starEl.classList.toggle('saved', !!state.bookmarked);
+      if (state.status) showStatus(state.status);
+    },
+    focusAddress: function () {
+      addrEl.focus();
+      addrEl.select();
+    }
+  };
+
+  function renderTabs(state) {
+    var html = '';
+    (state.tabs || []).forEach(function (tab) {
+      html +=
+        '<div class="tab' + (tab.active ? ' active' : '') + '" role="tab" tabindex="0" data-id="' + esc(tab.id) + '" title="' + esc(tab.title + ' — ' + tab.url) + '">' +
+          '<span class="glyph">&gt;_</span>' +
+          '<span class="title">' + esc(tab.title || tab.url) + '</span>' +
+          '<button class="close" type="button" data-close="' + esc(tab.id) + '" aria-label="Закрыть вкладку" title="Закрыть">×</button>' +
+        '</div>';
+    });
+    html += '<button class="new-tab" type="button" id="new-tab" title="Новая вкладка (Alt+T)" aria-label="Новая вкладка">+</button>';
+    tabsEl.innerHTML = html;
+  }
+
+  function showStatus(text) {
+    statusEl.textContent = text;
+    statusEl.classList.add('show');
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () { statusEl.classList.remove('show'); }, 4000);
+  }
+
+  // --- события ---
+
+  tabsEl.addEventListener('click', function (e) {
+    var closeBtn = e.target.closest('[data-close]');
+    if (closeBtn) {
+      send({ cmd: 'close-tab', value: closeBtn.getAttribute('data-close') });
+      return;
+    }
+    var newBtn = e.target.closest('#new-tab');
+    if (newBtn) { send({ cmd: 'new-tab' }); return; }
+    var tab = e.target.closest('.tab[data-id]');
+    if (tab) send({ cmd: 'switch-tab', value: tab.getAttribute('data-id') });
+  });
+
+  tabsEl.addEventListener('keydown', function (e) {
+    var tab = e.target.closest('.tab[data-id]');
+    if (tab && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      send({ cmd: 'switch-tab', value: tab.getAttribute('data-id') });
+    }
+  });
+
+  document.getElementById('back').addEventListener('click', function () { send({ cmd: 'back' }); });
+  document.getElementById('forward').addEventListener('click', function () { send({ cmd: 'forward' }); });
+  document.getElementById('reload').addEventListener('click', function () { send({ cmd: 'reload' }); });
+  document.getElementById('home').addEventListener('click', function () { send({ cmd: 'home' }); });
+  starEl.addEventListener('click', function () { send({ cmd: 'toggle-bookmark' }); });
+
+  document.getElementById('navbar').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var value = addrEl.value.trim();
+    if (value) send({ cmd: 'open', value: value });
+    addrEl.blur();
+  });
+
+  addrEl.addEventListener('focus', function () { addrEl.select(); });
+  addrEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); addrEl.blur(); }
+  });
+
+  // Alt-сочетания обрабатываются там, где фокус: в этой оболочке (здесь),
+  // либо на страницах вкладок (init-скрипт, privacy.rs). Бэкенд их не дублирует.
+  document.addEventListener('keydown', function (e) {
+    var mod = e.altKey && !e.ctrlKey && !e.metaKey;
+    if (mod) {
+      var key = (e.key || '').toLowerCase();
+      var map = { t: 'new-tab', w: 'close-tab', b: 'toggle-bookmark' };
+      if (map[key]) { e.preventDefault(); send({ cmd: map[key] }); return; }
+      if (key === 'd') { e.preventDefault(); window.__low.focusAddress(); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); send({ cmd: 'back' }); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); send({ cmd: 'forward' }); return; }
+      if (e.key === 'Home') { e.preventDefault(); send({ cmd: 'home' }); return; }
+      return;
+    }
+    var tag = (e.target.tagName || '').toUpperCase();
+    var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable;
+    if (typing || e.ctrlKey || e.metaKey) return;
+    if (e.key === '/') { e.preventDefault(); window.__low.focusAddress(); }
+    else if (e.key === '?') { e.preventDefault(); send({ cmd: 'open', value: 'low://keys' }); }
+  });
+})();
+</script>
+</body>
+</html>

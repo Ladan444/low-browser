@@ -1,0 +1,125 @@
+//! Backend для Windows и macOS: winit 0.30 + дочерние webview через wry.
+
+use std::sync::Arc;
+
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+use wry::dpi::{LogicalSize, Rect};
+
+use crate::engine::{
+    build_chrome_builder, build_tab_builder, ChildSpawner, CommandOutcome, Engine, SpawnCtx,
+};
+use crate::model::AppEvent;
+
+pub fn run(session: String) -> ! {
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .expect("не удалось создать event loop");
+    let proxy = event_loop.create_proxy();
+    let mut app = App::new(proxy, session);
+    let _ = event_loop.run_app(&mut app);
+    std::process::exit(0);
+}
+
+/// Создаёт дочерние webview внутри окна winit; владеет окном, чтобы webview прожили.
+struct WinitSpawner {
+    window: Window,
+}
+
+impl ChildSpawner for WinitSpawner {
+    fn spawn_chrome(&mut self, ctx: &SpawnCtx, bounds: Rect) -> wry::Result<wry::WebView> {
+        build_chrome_builder(ctx, bounds).build_as_child(&self.window)
+    }
+
+    fn spawn_tab(
+        &mut self,
+        ctx: &SpawnCtx,
+        tab_id: u64,
+        url: &str,
+        bounds: Rect,
+        visible: bool,
+    ) -> wry::Result<wry::WebView> {
+        build_tab_builder(ctx, tab_id, url, bounds, visible).build_as_child(&self.window)
+    }
+}
+
+struct App {
+    proxy: Option<EventLoopProxy<AppEvent>>,
+    session: Option<String>,
+    engine: Option<Engine>,
+    scale_factor: f64,
+}
+
+impl App {
+    fn new(proxy: EventLoopProxy<AppEvent>, session: String) -> Self {
+        Self {
+            proxy: Some(proxy),
+            session: Some(session),
+            engine: None,
+            scale_factor: 1.0,
+        }
+    }
+}
+
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.engine.is_some() {
+            return; // resumed может вызываться повторно
+        }
+        let attributes = Window::default_attributes()
+            .with_title("LOW-BROWSER")
+            .with_inner_size(LogicalSize::new(1280.0, 800.0))
+            .with_min_inner_size(LogicalSize::new(760.0, 480.0));
+        let window = event_loop
+            .create_window(attributes)
+            .expect("не удалось создать окно");
+
+        self.scale_factor = window.scale_factor();
+        let size = window.inner_size();
+        let logical = size.to_logical::<f64>(self.scale_factor);
+
+        let proxy = self.proxy.take().expect("proxy уже использован");
+        let session = self.session.take().expect("session уже использован");
+        let proxy_arc: Arc<dyn Fn(AppEvent)> = Arc::new(move |event| {
+            let _ = proxy.send_event(event);
+        });
+
+        let spawner = WinitSpawner { window };
+        let mut engine = Engine::new(Box::new(spawner), session, proxy_arc);
+
+        if let Err(error) = engine.start(logical.width.max(1.0), logical.height.max(1.0)) {
+            eprintln!("Ошибка: не удалось создать webview: {error}");
+            std::process::exit(1);
+        }
+        self.engine = Some(engine);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(engine) = &mut self.engine {
+                    let logical = size.to_logical::<f64>(self.scale_factor);
+                    engine.layout(logical.width.max(1.0), logical.height.max(1.0));
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = scale_factor;
+            }
+            // Сочетания клавиш обрабатываются внутри webview (см. privacy.rs и chrome.html).
+            _ => {}
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        if let Some(engine) = &mut self.engine {
+            if let CommandOutcome::Exit = engine.handle_event(event) {
+                event_loop.exit();
+            }
+        }
+    }
+}
