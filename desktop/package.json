@@ -1,0 +1,13 @@
+{
+  "name": "low-browser-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Desktop-оболочка LOW-BROWSER",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}

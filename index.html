@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru" data-theme="green">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#050805" />
+    <meta name="description" content="LOW-BROWSER — тихий терминальный браузер без лишнего." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>LOW-BROWSER / TERMINAL</title>
+  </head>
+  <body>
+    <svg class="svg-sprite" aria-hidden="true">
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7M8 12h11" /></symbol>
+      <symbol id="i-forward" viewBox="0 0 24 24"><path d="m9.5 5 7 7-7 7M16 12H5" /></symbol>
+      <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6.1 8a7 7 0 0 1 11.8-1L20 12M4 12l2.1 5a7 7 0 0 0 11.8-1" /></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M5.5 9.5V21h13V9.5M9.5 21v-7h5v7" /></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.75 5.57 6.15.9-4.45 4.33 1.05 6.12L12 17.03l-5.5 2.89 1.05-6.12L3.1 9.47l6.15-.9L12 3Z" /></symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6M12 19h8" /></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="1" /><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" /></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 13v7H4V6h7" /></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5" /></symbol>
+    </svg>
+
+    <div class="app-shell">
+      <header class="titlebar">
+        <div class="title-brand">
+          <span class="brand-mark">&gt;_</span>
+          <strong>LOW-BROWSER</strong>
+          <span class="title-dim">/ TERMINAL</span>
+        </div>
+        <div class="title-center">ТИХИЙ ВЕБ. БЕЗ ЛИШНЕГО.</div>
+        <div class="title-meta"><span class="status-dot"></span> LOCAL <span>v0.2.0</span></div>
+      </header>
+
+      <section class="tabstrip" aria-label="Вкладки">
+        <div class="tabs" id="tabs" role="tablist"></div>
+        <button class="icon-button new-tab" id="new-tab" type="button" title="Новая вкладка (Alt+T)" aria-label="Новая вкладка">
+          <svg><use href="#i-plus" /></svg>
+        </button>
+        <div class="tabstrip-spacer"></div>
+        <button class="terminal-button" id="quick-help" type="button" title="Справка">/help</button>
+      </section>
+
+      <form class="toolbar" id="nav-form" autocomplete="off">
+        <div class="nav-buttons">
+          <button class="icon-button" id="back" type="button" title="Назад (Alt+←)" aria-label="Назад"><svg><use href="#i-back" /></svg></button>
+          <button class="icon-button" id="forward" type="button" title="Вперёд (Alt+→)" aria-label="Вперёд"><svg><use href="#i-forward" /></svg></button>
+          <button class="icon-button" id="reload" type="button" title="Обновить" aria-label="Обновить"><svg><use href="#i-reload" /></svg></button>
+          <button class="icon-button" id="home" type="button" title="Домой (Alt+Home)" aria-label="Домой"><svg><use href="#i-home" /></svg></button>
+        </div>
+        <label class="address-box" for="address-input">
+          <span class="prompt">low:~$</span>
+          <input id="address-input" name="address" type="text" placeholder="адрес, поисковый запрос или /команда" spellcheck="false" autocapitalize="off" autocomplete="off" />
+          <span class="address-state" id="address-state" title="Локальная страница"><svg><use href="#i-terminal" /></svg></span>
+        </label>
+        <button class="icon-button bookmark-button" id="bookmark-toggle" type="button" title="Добавить в закладки (Alt+B)" aria-label="Добавить в закладки"><svg><use href="#i-star" /></svg></button>
+        <button class="go-button" type="submit">[ ПЕРЕЙТИ ]</button>
+      </form>
+
+      <main class="viewport" id="viewport" tabindex="-1"></main>
+
+      <footer class="statusbar">
+        <span class="status-mode" id="status-mode">[ ГОТОВ ]</span>
+        <span class="status-url" id="status-url">low://home</span>
+        <span class="status-right">
+          <span id="tab-count">ВКЛАДОК: 1</span>
+          <span class="status-optional">UTF-8</span>
+          <span class="status-optional">NO TELEMETRY</span>
+        </span>
+      </footer>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/app.js"></script>
+  </body>
+</html>

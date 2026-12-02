@@ -1,0 +1,16 @@
+{
+  "name": "low-browser",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Тихий терминальный браузер в духе low-cli-agent",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "desktop:install": "npm --prefix desktop install",
+    "desktop": "npm run build && npm --prefix desktop install && npm --prefix desktop start"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
