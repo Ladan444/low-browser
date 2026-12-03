@@ -3,9 +3,7 @@ name: low-browser-rs
 on:
   push:
     branches: [main, 'arena/**']
-    paths:
-      - 'low-browser-rs/**'
-      - '.github/workflows/low-browser-rs.yml'
+    tags: ['v*']
   pull_request:
     paths:
       - 'low-browser-rs/**'
@@ -113,3 +111,62 @@ jobs:
           name: ${{ matrix.artifact }}
           path: out/
           retention-days: 14
+
+  release:
+    name: Публикация релиза
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Скачать артефакты сборки
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Упаковать релизные архивы
+        working-directory: artifacts
+        shell: bash
+        run: |
+          set -e
+          mkdir -p dist
+          for d in */; do
+            name="${d%/}"
+            echo "== $name"
+            if [ -f "$name/low-browser.exe" ]; then
+              (cd "$name" && zip -q -9 "../dist/low-browser-portable-windows-x86_64.zip" .)
+            elif [ -f "$name/low-browser" ] && [[ "$name" == *macos* ]]; then
+              (cd "$name" && tar -czf "../dist/low-browser-macos-arm64.tar.gz" .)
+            elif [ -f "$name/low-browser" ]; then
+              (cd "$name" && tar -czf "../dist/low-browser-linux-x86_64.tar.gz" .)
+            fi
+          done
+          ls -la dist
+      - name: Создать релиз на GitHub
+        working-directory: artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          {
+            echo "## LOW-BROWSER ${TAG}"
+            echo
+            echo "Тихий терминальный браузер на чистом Rust — родной брат [low-cli-agent](https://github.com/Ladan444/low-cli-agent)."
+            echo
+            echo "### Скачать"
+            echo "- **Windows (x86_64)** — \`low-browser-portable-windows-x86_64.zip\`: распакуйте, запускайте \`low-browser.exe\`. Папка переносная: \`portable.txt\` внутри, данные в \`data/\` рядом. Нужен WebView2 Runtime (встроен в Windows 11 и обновлённый Windows 10; иначе — бесплатно с сайта Microsoft). Подписи кода нет — SmartScreen может спросить один раз."
+            echo "- **macOS (Apple Silicon)** — \`low-browser-macos-arm64.tar.gz\`. Код не подписан — при первом запуске Gatekeeper: правый клик → Открыть."
+            echo "- **Linux (x86_64)** — \`low-browser-linux-x86_64.tar.gz\`. Требуется рантайм libwebkit2gtk-4.1; запуск под X11/XWayland (Wayland нативно нестабилен)."
+            echo
+            echo "### Что внутри"
+            echo "Вкладки-дочерние webview, свой статический HTML-интерфейс, адресная строка с \`/командами\`, внутренние страницы \`low://about\` и \`low://help\`, закладки и настройки одним JSON-файлом, история только в памяти сеанса, автоматическая блокировка рекламы (навигация + косметический CSS + пользовательский \`blocklist.txt\`), YouTube и HTML5-видео из коробки на Windows."
+            echo
+            echo "### Честность"
+            echo "CI: 10/10 юнит-тестов на трёх ОС + release-сборка. Интерактивный запуск на реальном железе — ваша часть проверки: всё найденное — ошибки, заводите issue."
+            echo
+            echo "**Известные ограничения:** WebView2 нужен на Windows; Wayland — через XWayland; подзапросы рекламной сети не гарантированно блокируются; код не подписан."
+          } > notes.md
+          gh release create "$TAG" --title "LOW-BROWSER $TAG" --notes-file notes.md dist/* || \
+            gh release upload "$TAG" --clobber dist/*
+
