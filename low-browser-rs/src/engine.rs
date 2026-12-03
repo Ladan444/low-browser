@@ -111,6 +111,7 @@ pub fn build_tab_builder<'a>(
         .with_url(url)
         .with_bounds(bounds)
         .with_visible(visible)
+        .with_autoplay(true) // YouTube и другие плееры: без принудительного пауза
         .with_clipboard(true)
         .with_initialization_script(page_init_script())
         .with_ipc_handler(move |req: http::Request<String>| {

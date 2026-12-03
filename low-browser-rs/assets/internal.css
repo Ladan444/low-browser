@@ -1,14 +1,14 @@
 /* Спокойный моноширинный терминал: низкая контрастность, без неона и шума. */
 :root {
-  --bg: #121714;
-  --panel: #171d19;
-  --line: #263028;
-  --line-soft: #1f2721;
-  --fg: #c3cec5;
-  --muted: #758576;
-  --accent: #86c79b;
-  --accent-soft: rgba(134, 199, 155, 0.1);
-  --danger: #c98a80;
+  --bg: #141414;
+  --panel: #1a1a1a;
+  --line: #2a2a2a;
+  --line-soft: #232323;
+  --fg: #c9c9c9;
+  --muted: #7c7c7c;
+  --accent: #dedede;
+  --accent-soft: rgba(255, 255, 255, 0.06);
+  --danger: #b48a8a;
   --font: ui-monospace, "Cascadia Mono", "JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
 }
 * { box-sizing: border-box; }
@@ -23,7 +23,7 @@ body {
   padding: 26px max(20px, 6vw) 30px;
   max-width: 1060px;
 }
-::selection { background: rgba(134, 199, 155, 0.18); }
+::selection { background: rgba(255, 255, 255, 0.14); }
 .crumb {
   color: var(--muted);
   font-size: 11px;
@@ -32,7 +32,7 @@ body {
 }
 .prompt { color: var(--accent); font-weight: 600; margin-right: 8px; }
 h1 {
-  color: #dfe8df;
+  color: #e6e6e6;
   font-size: 21px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -46,12 +46,12 @@ h2 {
   margin: 26px 0 10px;
 }
 .lead { color: var(--fg); max-width: 62ch; margin: 0 0 8px; }
-.lead b, p b { color: #e8efe8; }
+.lead b, p b { color: #eaeaea; }
 p { margin: 0 0 12px; max-width: 72ch; }
 .muted { color: var(--muted); }
 .small { font-size: 10px; }
 a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-a:hover { color: #a8dcb7; }
+a:hover { color: #ffffff; }
 code { background: var(--panel); border: 1px solid var(--line-soft); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
 
 .cat {
@@ -116,7 +116,7 @@ button {
   padding: 6px 14px;
   cursor: pointer;
 }
-button:hover { border-color: var(--accent); color: #e8efe8; }
+button:hover { border-color: var(--accent); color: #eaeaea; }
 button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 button.danger:hover { border-color: var(--danger); color: var(--danger); }
 .rowline { display: flex; gap: 8px; margin: 8px 0; }
