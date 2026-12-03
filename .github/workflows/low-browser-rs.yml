@@ -134,7 +134,7 @@ jobs:
             name="${d%/}"
             echo "== $name"
             if [ -f "$name/low-browser.exe" ]; then
-              (cd "$name" && zip -q -9 "../dist/low-browser-portable-windows-x86_64.zip" .)
+              (cd "$name" && zip -q -9 -r "../dist/low-browser-portable-windows-x86_64.zip" .)
             elif [ -f "$name/low-browser" ] && [[ "$name" == *macos* ]]; then
               (cd "$name" && tar -czf "../dist/low-browser-macos-arm64.tar.gz" .)
             elif [ -f "$name/low-browser" ]; then
