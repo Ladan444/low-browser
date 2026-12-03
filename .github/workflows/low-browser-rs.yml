@@ -167,6 +167,6 @@ jobs:
             echo
             echo "**Известные ограничения:** WebView2 нужен на Windows; Wayland — через XWayland; подзапросы рекламной сети не гарантированно блокируются; код не подписан."
           } > notes.md
-          gh release create "$TAG" --title "LOW-BROWSER $TAG" --notes-file notes.md dist/* || \
-            gh release upload "$TAG" --clobber dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "LOW-BROWSER $TAG" --notes-file notes.md dist/* || \
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
 
