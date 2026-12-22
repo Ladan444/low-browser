@@ -1,6 +1,7 @@
 name: low-browser-rs
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     tags: ['v*']
@@ -14,11 +15,12 @@ env:
 
 jobs:
   test:
+    if: github.event_name != 'workflow_dispatch'
     name: Тесты workspace
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,9 +47,6 @@ jobs:
           - os: windows-latest
             artifact: low-browser-windows-x86_64
             binary: low-browser.exe
-          - os: macos-latest
-            artifact: low-browser-macos-arm64
-            binary: low-browser
           - os: ubuntu-24.04
             artifact: low-browser-linux-x86_64
             binary: low-browser
@@ -87,6 +86,25 @@ jobs:
           path: out/
           retention-days: 14
 
+  macos:
+    name: Optional macOS tests and build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: low-browser-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - run: tar -czf low-browser-macos.tar.gz -C target/release low-browser
+      - uses: actions/upload-artifact@v4
+        with:
+          name: low-browser-macos
+          path: low-browser-rs/low-browser-macos.tar.gz
+          retention-days: 14
+
   release:
     name: Публикация релиза
     if: startsWith(github.ref, 'refs/tags/v')
@@ -110,12 +128,12 @@ jobs:
             echo "== $name"
             if [ -f "$name/low-browser.exe" ]; then
               (cd "$name" && zip -q -9 -r "../dist/low-browser-portable-windows-x86_64.zip" .)
-            elif [ -f "$name/low-browser" ] && [[ "$name" == *macos* ]]; then
-              (cd "$name" && chmod +x low-browser && tar -czf "../dist/low-browser-macos-arm64.tar.gz" .)
             elif [ -f "$name/low-browser" ]; then
               (cd "$name" && chmod +x low-browser && tar -czf "../dist/low-browser-linux-x86_64.tar.gz" .)
             fi
           done
+          test -s dist/low-browser-portable-windows-x86_64.zip
+          test -s dist/low-browser-linux-x86_64.tar.gz
           (cd dist && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
       - name: Создать релиз на GitHub
         working-directory: artifacts
@@ -137,7 +155,6 @@ jobs:
 
           - **Windows x64** — распакуйте `low-browser-portable-windows-x86_64.zip` в отдельную папку и запустите `low-browser.exe` рядом с `portable.txt`. Нужен WebView2 Runtime.
           - **Linux x86_64** — распакуйте `low-browser-linux-x86_64.tar.gz`. Нужны GTK 3 и WebKitGTK 4.1. Рекомендуется X11 или XWayland.
-          - **macOS Apple Silicon** — распакуйте `low-browser-macos-arm64.tar.gz`.
 
           Сборки не подписаны. Контрольные суммы архивов находятся в `SHA256SUMS.txt`. Интерфейс вручную проверен на Windows 11 x64.
           NOTES
