@@ -1,0 +1,36 @@
+/* Косметическая фильтрация LOW-BROWSER.
+   Только точечные, общепризнанные рекламные контейнеры — широкие селекторы
+   намеренно не используются, чтобы не ломать сайты.
+   Применяется до загрузки страницы; CSS действует и на динамические узлы. */
+ins.adsbygoogle,
+.adsbygoogle,
+iframe[src*="doubleclick.net"],
+iframe[src*="googlesyndication.com"],
+[id^="google_ads"],
+[id^="div-gpt-ad"],
+[id^="gpt-ad"],
+[class*="gpt-ad"],
+[id^="taboola-"],
+[class^="taboola-"],
+[class*="outbrain"],
+[class^="outbrain-"],
+[id^="outbrain"],
+[class*="mgid"],
+[data-ad-slot],
+[data-ad-client],
+[data-adsbygoogle-status],
+[data-component="ad-badge"],
+.ads-wrapper,
+.ad-slot,
+.ad-container,
+.ad-banner,
+.ad-holder,
+.ad-box,
+.ad-unit,
+.ad-wrap,
+.advert,
+.banner-ad,
+.adsense {
+  display: none !important;
+  visibility: hidden !important;
+}

@@ -1,0 +1,68 @@
+# LOW-BROWSER — встроенный список рекламных и трекинговых доменов.
+# Формат hosts: одна строка — один домен, # — комментарий.
+# Пользовательские домены добавляются в blocklist.txt в каталоге данных
+# (тот же формат); встроенный список остаётся неизменным.
+
+# Google: реклама и измерение
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+google-analytics.com
+googletagmanager.com
+googletagservices.com
+adservice.google.com
+
+# Рекламные биржи и сети
+adnxs.com
+adsrvr.org
+criteo.com
+criteo.net
+taboola.com
+outbrain.com
+mgid.com
+revcontent.com
+sharethrough.com
+rubiconproject.com
+pubmatic.com
+openx.net
+smartadserver.com
+adsystem.com
+yieldmo.com
+indexww.com
+mediamath.com
+bidswitch.net
+
+# Трекинг, атрибуция, retargeting
+scorecardresearch.com
+quantserve.com
+quantcount.com
+dpm.demdex.net
+demdex.net
+bluekai.com
+branch.io
+adjust.com
+appsflyer.com
+kochava.com
+singular.net
+adroll.com
+
+# Push- и popunder-сети
+propellerads.com
+propeller-tracking.com
+popads.net
+popcash.net
+bidvertiser.com
+exoclick.com
+
+# Рекламные пиксели соцсетей и счётчики
+connect.facebook.net
+dc.ads.linkedin.com
+static.criteo.net
+script.hotjar.com
+static.hotjar.com
+addthis.com
+sharethis.com
+histats.com
+statcounter.com
+buysellads.com
+carbonads.net

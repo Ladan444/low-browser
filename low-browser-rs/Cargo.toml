@@ -1,0 +1,35 @@
+[package]
+name = "low-browser"
+version = "0.0.1"
+description = "Браузер на Rust с терминальным интерфейсом и настраиваемой панелью вкладок"
+authors = ["Ladan444"]
+edition = "2021"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+keywords = ["browser", "terminal", "minimal"]
+
+[dependencies]
+wry = "0.58"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+url = "2"
+http = "1"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+winit = "0.30"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tao = "0.38"
+gtk = "0.19"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
+
+[profile.release]
+# Минимальный размер и расход памяти: без сжатия отладочной информации,
+# с полным LTO и одним блоком кодогенерации.
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"

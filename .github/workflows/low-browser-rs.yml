@@ -1,0 +1,144 @@
+name: low-browser-rs
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'low-browser-rs/**'
+      - '.github/workflows/low-browser-rs.yml'
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    name: Тесты workspace
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить WebKitGTK (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev build-essential curl wget file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: low-browser-rs
+      - name: Test workspace
+        working-directory: low-browser-rs
+        run: cargo test --workspace --locked
+
+  build:
+    name: Сборка ${{ matrix.os }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: low-browser-windows-x86_64
+            binary: low-browser.exe
+          - os: macos-latest
+            artifact: low-browser-macos-arm64
+            binary: low-browser
+          - os: ubuntu-24.04
+            artifact: low-browser-linux-x86_64
+            binary: low-browser
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить WebKitGTK (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev build-essential curl wget file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: low-browser-rs
+      - name: Build release
+        working-directory: low-browser-rs
+        run: cargo build --release --locked
+      - name: Положить бинарник в артефакт (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item "low-browser-rs/target/release/low-browser.exe" "out/${{ matrix.binary }}"
+          Copy-Item "low-browser-rs/assets/blocklist.txt" "out/README-blocklist.txt"
+          Set-Content -Path "out/portable.txt" -Value "1"
+      - name: Положить бинарник в артефакт (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p out
+          cp "low-browser-rs/target/release/low-browser" "out/${{ matrix.binary }}"
+          cp "low-browser-rs/assets/blocklist.txt" out/README-blocklist.txt
+          touch out/portable.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/
+          retention-days: 14
+
+  release:
+    name: Публикация релиза
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Скачать артефакты сборки
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Упаковать релизные архивы
+        working-directory: artifacts
+        shell: bash
+        run: |
+          set -e
+          mkdir -p dist
+          for d in */; do
+            name="${d%/}"
+            echo "== $name"
+            if [ -f "$name/low-browser.exe" ]; then
+              (cd "$name" && zip -q -9 -r "../dist/low-browser-portable-windows-x86_64.zip" .)
+            elif [ -f "$name/low-browser" ] && [[ "$name" == *macos* ]]; then
+              (cd "$name" && chmod +x low-browser && tar -czf "../dist/low-browser-macos-arm64.tar.gz" .)
+            elif [ -f "$name/low-browser" ]; then
+              (cd "$name" && chmod +x low-browser && tar -czf "../dist/low-browser-linux-x86_64.tar.gz" .)
+            fi
+          done
+          (cd dist && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
+      - name: Создать релиз на GitHub
+        working-directory: artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat > notes.md <<'NOTES'
+          ## Что изменилось
+
+          - Панель вкладок можно закрепить сверху, снизу, слева или справа. Выбор сохраняется после перезапуска.
+          - Компактная боковая панель раскрывается при наведении. В Windows она открывается поверх сайта.
+          - Обновлены стартовая страница, адресная строка и оформление вкладок. Сохранены команды, приглашение `low:~$` и ASCII-кот.
+
+          Для смены положения откройте **Настройки → Панель вкладок** или введите `/settings`.
+
+          ## Установка
+
+          - **Windows x64** — распакуйте `low-browser-portable-windows-x86_64.zip` в отдельную папку и запустите `low-browser.exe` рядом с `portable.txt`. Нужен WebView2 Runtime.
+          - **Linux x86_64** — распакуйте `low-browser-linux-x86_64.tar.gz`. Нужны GTK 3 и WebKitGTK 4.1. Рекомендуется X11 или XWayland.
+          - **macOS Apple Silicon** — распакуйте `low-browser-macos-arm64.tar.gz`.
+
+          Сборки не подписаны. Контрольные суммы архивов находятся в `SHA256SUMS.txt`. Интерфейс вручную проверен на Windows 11 x64.
+          NOTES
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file notes.md dist/*
