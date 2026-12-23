@@ -17,7 +17,6 @@ use crate::store::{config_dir, Edge, Store, TabLayout};
 const NAV: f64 = 52.;
 const STRIP: f64 = 44.;
 const RAIL: f64 = 56.;
-const WIDE: f64 = 236.;
 
 /// Контекст, общий для всех webview.
 #[derive(Clone)]
@@ -35,6 +34,10 @@ pub struct SpawnCtx {
 
 /// Создание дочерних webview реализуется платформой (build_as_child / build_gtk).
 pub trait ChildSpawner {
+    #[cfg(windows)]
+    fn window_action(&self, action: &str);
+    #[cfg(windows)]
+    fn maximized(&self) -> bool;
     fn spawn_chrome(&mut self, ctx: &SpawnCtx, bounds: Rect) -> wry::Result<wry::WebView>;
     fn spawn_tab(
         &mut self,
@@ -59,6 +62,8 @@ struct TabView {
 }
 
 pub struct Engine {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub updater: Option<crate::update::Updater>,
     ctx: SpawnCtx,
     spawner: Box<dyn ChildSpawner>,
     expanded: bool,
@@ -83,13 +88,24 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     }
 }
 
+// Reserve the outer four logical pixels for native resize gestures.
+#[cfg(windows)]
+fn inset_frame(bounds: Rect, edge: Edge) -> Rect {
+    let p = bounds.position.to_logical::<f64>(1.);
+    let s = bounds.size.to_logical::<f64>(1.);
+    let l = if edge == Edge::Left { 0. } else { 4. };
+    let r = if edge == Edge::Right { 0. } else { 4. };
+    let b = if edge == Edge::Bottom { 0. } else { 4. };
+    rect(p.x + l, p.y, s.width - l - r, s.height - b)
+}
+
 fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
     match layout.edge {
         Edge::Left | Edge::Right => {
             let width = if layout.compact && !expanded {
                 RAIL
             } else {
-                WIDE
+                f64::from(layout.sidebar_width)
             };
             rect(
                 if layout.edge == Edge::Left { width } else { 0. },
@@ -252,6 +268,8 @@ impl Engine {
                 protocol_registered: Arc::new(AtomicBool::new(false)),
             },
             spawner,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            updater: None,
             chrome: None,
             expanded: false,
             tabs: Vec::new(),
@@ -320,10 +338,16 @@ impl Engine {
     }
 
     fn tab_layout(&self) -> TabLayout {
-        lock_store(&self.ctx.store).settings().layout
+        lock_store(&self.ctx.store).settings().layout.normalized()
     }
     fn page_bounds(&self, w: f64, h: f64) -> Rect {
-        content_bounds(w, h, self.tab_layout(), self.expanded && !cfg!(windows))
+        let layout = self.tab_layout();
+        let result = content_bounds(w, h, layout, self.expanded && !cfg!(windows));
+        #[cfg(windows)]
+        if crate::custom_frame() && !self.spawner.maximized() {
+            return inset_frame(result, layout.edge);
+        }
+        result
     }
     // Clip only the part behind the overlay. The document keeps its viewport.
     #[cfg(windows)]
@@ -348,7 +372,7 @@ impl Engine {
                 return;
             }
             let size = bounds.size.to_physical::<i32>(scale);
-            let inset = ((WIDE - RAIL) * scale).round() as i32;
+            let inset = ((f64::from(layout.sidebar_width) - RAIL) * scale).round() as i32;
             let x = if layout.edge == Edge::Left { inset } else { 0 };
             let region = CreateRectRgn(x, 0, (x + size.width - inset).max(x + 1), size.height);
             if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
@@ -363,6 +387,15 @@ impl Engine {
         self.clip_rail(view, bounds);
     }
 
+    fn refresh_layout_controls(&self) {
+        let layout = serde_json::to_string(&self.tab_layout()).unwrap();
+        for tab in self.tabs.iter().filter(|t| t.url == "low://settings") {
+            let _ = tab
+                .view
+                .evaluate_script(&format!("window.lowLayout?.({layout})"));
+        }
+    }
+
     fn resize_active(&self) {
         let (w, h) = self.last_size;
         if let Some(tab) = self.active_tab() {
@@ -375,6 +408,11 @@ impl Engine {
         self.last_size = (width, height);
         if let Some(chrome) = &self.chrome {
             let _ = chrome.set_bounds(rect(0., 0., width, height));
+            #[cfg(windows)]
+            let _ = chrome.evaluate_script(&format!(
+                "document.body?.classList.toggle('maximized',{})",
+                self.spawner.maximized()
+            ));
         }
         let bounds = self.page_bounds(width, height);
         for tab in &self.tabs {
@@ -434,6 +472,14 @@ impl Engine {
     /// Главная точка входа для событий из бэкенда.
     pub fn handle_event(&mut self, event: AppEvent) -> CommandOutcome {
         match event {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            AppEvent::Update(state) => {
+                if let Some(ref mut updater) = self.updater {
+                    updater.state = state;
+                }
+                self.sync_update();
+                CommandOutcome::Done
+            }
             AppEvent::Ipc(body) => self.handle_ipc(&body, false, false),
             AppEvent::Chrome(body) => self.handle_ipc(&body, true, false),
             AppEvent::Settings(id, body) => self.handle_ipc(&body, false, id == self.active),
@@ -471,15 +517,35 @@ impl Engine {
             .unwrap_or("")
             .to_string();
         match cmd {
+            #[cfg(windows)]
+            "window" if chrome => {
+                if value == "close" {
+                    return CommandOutcome::Exit;
+                }
+                self.spawner.window_action(&value);
+                CommandOutcome::Done
+            }
+            "rail-preview" if chrome => {
+                if let Some(width) = message["value"]
+                    .as_u64()
+                    .and_then(|v| u16::try_from(v).ok())
+                {
+                    let mut store = lock_store(&self.ctx.store);
+                    store.preview_width(width);
+                    drop(store);
+                    self.resize_active();
+                }
+                CommandOutcome::Done
+            }
             "tab-layout" if chrome || settings => {
                 if let Ok(layout) = serde_json::from_value::<TabLayout>(message["value"].clone()) {
                     lock_store(&self.ctx.store).set_layout(layout);
-                    self.expanded = false;
+                    if !chrome || message["drag"] != true {
+                        self.expanded = false;
+                    }
                     self.resize_active();
                     self.sync_chrome();
-                    if chrome && self.active_tab().is_some_and(|t| t.url == "low://settings") {
-                        self.reload_internal_if_active();
-                    }
+                    self.refresh_layout_controls();
                 }
                 CommandOutcome::Done
             }
@@ -501,6 +567,14 @@ impl Engine {
                 CommandOutcome::Done
             }
             "open" => self.navigate_raw(&value),
+            "energy-preview" if chrome && crate::preview_enabled() => {
+                let (w, h) = self.last_size;
+                if self.spawn_tab("low://energy", w, h).is_err() {
+                    self.set_status("Не удалось открыть панель энергии".into());
+                }
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
             "new-tab" => {
                 let (w, h) = self.last_size;
                 let _ = self.spawn_tab("low://home", w, h);
@@ -552,7 +626,21 @@ impl Engine {
                 self.navigate_url(home);
                 CommandOutcome::Done
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            "check-update" | "install-update" if chrome => {
+                if let Some(ref mut updater) = self.updater {
+                    if cmd == "check-update" {
+                        updater.start_check()
+                    } else {
+                        updater.start_install()
+                    }
+                }
+                self.sync_update();
+                CommandOutcome::Done
+            }
             "chrome-ready" => {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                self.sync_update();
                 self.sync_chrome();
                 CommandOutcome::Done
             }
@@ -732,6 +820,14 @@ impl Engine {
         self.status = Some(message);
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn sync_update(&self) {
+        if let (Some(chrome), Some(updater)) = (&self.chrome, &self.updater) {
+            let state = updater.state.display();
+            let _ = chrome.evaluate_script(&format!("window.lowUpdate?.({state})"));
+        }
+    }
+
     fn sync_chrome(&mut self) {
         let tabs: Vec<Value> = self
             .tabs
@@ -765,7 +861,9 @@ impl Engine {
         };
         let state = json!({
         "layout": self.tab_layout(),
-        "sizes": [NAV, STRIP, RAIL, WIDE],
+        "sizes": [NAV, STRIP, RAIL, self.tab_layout().sidebar_width],
+        "frameless": crate::custom_frame(),
+        "preview": crate::preview_enabled(),
         "tabs": tabs,
         "active": self.active,
         "url": url,
@@ -793,6 +891,19 @@ pub fn title_fallback(url: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn custom_sidebar_width() {
+        let layout = TabLayout {
+            edge: Edge::Left,
+            compact: false,
+            sidebar_width: 344,
+            ..Default::default()
+        };
+        let expected = rect(344., NAV, 656., 648.);
+        let actual = content_bounds(1000., 700., layout, false);
+        assert_eq!(actual.position, expected.position);
+        assert_eq!(actual.size, expected.size);
+    }
+    #[test]
     fn edge_geometry() {
         for (edge, compact, expanded, x, y, w, h) in [
             (Edge::Top, true, false, 0., 96., 1000., 604.),
@@ -802,7 +913,16 @@ mod tests {
             (Edge::Left, true, true, 236., 52., 764., 648.),
             (Edge::Right, false, false, 0., 52., 764., 648.),
         ] {
-            let bounds = content_bounds(1000., 700., TabLayout { edge, compact }, expanded);
+            let bounds = content_bounds(
+                1000.,
+                700.,
+                TabLayout {
+                    edge,
+                    compact,
+                    ..Default::default()
+                },
+                expanded,
+            );
             assert_eq!(bounds.position, rect(x, y, w, h).position);
             assert_eq!(bounds.size, rect(x, y, w, h).size);
         }

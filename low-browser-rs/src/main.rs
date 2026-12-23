@@ -6,12 +6,15 @@
 //! Весь интерфейс, вкладки, история, закладки и блокировка — на Rust.
 
 mod assets;
+mod energy;
 mod engine;
 mod model;
 mod pages;
 mod privacy;
 mod resolve;
 mod store;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod update;
 
 #[cfg(target_os = "linux")]
 mod backend_linux;
@@ -21,6 +24,15 @@ mod backend_winit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+static LOW_PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn preview_enabled() -> bool {
+    *LOW_PREVIEW.get_or_init(|| std::env::args_os().any(|arg| arg == "--low-preview"))
+}
+fn custom_frame() -> bool {
+    static CUSTOM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CUSTOM.get_or_init(|| cfg!(windows) && !std::env::args_os().any(|arg| arg == "--native-frame"))
+}
 
 fn session_id() -> String {
     let nanos = SystemTime::now()
@@ -33,8 +45,11 @@ fn session_id() -> String {
 fn print_help() {
     println!(
         "LOW-BROWSER v{VERSION} — тихий терминальный браузер\n\n\
-         Использование: low-browser [--portable] [--help] [--version]\n\n\
+         Использование: low-browser [--portable] [--low-preview] [--native-frame] [--help] [--version]\n\n\
          --portable   хранить данные в подпапке data/ рядом с исполняемым файлом\n\
+         --low-preview   предпросмотр LOW и панели энергии\n\
+         --print-energy-preview   вывести HTML панели без запуска окна\n\
+         --native-frame  системная рамка Windows\n\
          --help       эта справка\n\
          --version    версия\n\n\
          Каталог данных: %APPDATA%\\low-browser (Windows),\n\
@@ -50,6 +65,11 @@ fn main() {
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--portable" => portable = true,
+            "--low-preview" | "--native-frame" => (),
+            "--print-energy-preview" => {
+                println!("{}", energy::preview());
+                return;
+            }
             "--help" | "-h" => {
                 print_help();
                 return;

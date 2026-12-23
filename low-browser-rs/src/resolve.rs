@@ -82,7 +82,7 @@ pub fn normalize_internal(raw: &str) -> String {
         .trim_start_matches("low://")
         .trim_matches('/')
         .to_ascii_lowercase();
-    if KNOWN.contains(&path.as_str()) {
+    if KNOWN.contains(&path.as_str()) || (path == "energy" && crate::preview_enabled()) {
         format!("low://{path}")
     } else {
         "low://404".to_string()

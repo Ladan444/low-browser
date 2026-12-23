@@ -23,6 +23,7 @@ pub fn render(url: &str, ctx: &PageCtx) -> String {
         .trim_matches('/')
         .to_ascii_lowercase();
     match path.as_str() {
+        "energy" if crate::preview_enabled() => crate::energy::preview(),
         "home" => page_home(ctx),
         "about" => page_about(ctx),
         "help" => page_help(ctx),
@@ -80,8 +81,8 @@ fn page_home(ctx: &PageCtx) -> String {
         out
     };
     let content = format!(
-        r#"<header class="hero"><pre class="cat">{cat}</pre>
-        <div><h1>low<span>_</span>browser</h1><div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div></div></header>
+        r#"<header class="hero"><h1>{wordmark}</h1>
+        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div></header>
         <form class="promptline" onsubmit="event.preventDefault(); const v=this.q.value.trim(); if(v)send({{cmd:'open',value:v}})">
         <label class="prompt" for="q">low:~$</label>
         <input id="q" name="q" type="text" autocomplete="off" spellcheck="false" placeholder="Поиск, адрес или /команда" autofocus>
@@ -89,7 +90,7 @@ fn page_home(ctx: &PageCtx) -> String {
         <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a></nav>
         <section><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}</section>
         <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b> · Правила <b>{list}</b></div>"#,
-        cat = CAT,
+        wordmark = include_str!("../assets/wordmark.svg"),
         session = escape(&ctx.session),
         search = escape(&ctx.settings.search),
         n = ctx.bookmarks.len(),
@@ -178,9 +179,19 @@ fn page_settings(ctx: &PageCtx) -> String {
          <h2>ПАНЕЛЬ ВКЛАДОК</h2>
          <div class=\"choices\" id=\"edges\"><button data-edge=\"top\">Сверху</button><button data-edge=\"bottom\">Снизу</button><button data-edge=\"left\">Слева</button><button data-edge=\"right\">Справа</button></div>
          <label class=\"compact-option\"><input type=\"checkbox\" id=\"compact\"> Компактная боковая панель с раскрытием при наведении</label>
+         <label class=\"width-field\">Ширина горизонтальных вкладок <output id=\"tab-size\"></output>
+            <input id=\"tab-width\" type=\"range\" min=\"112\" max=\"340\" step=\"2\">
+         </label>
+         <p class=\"muted\">Тяните внутренний край боковой панели, чтобы изменить её ширину. Двойной щелчок вернёт исходный размер.</p>
          <script>
          const layout={layout}, box=document.getElementById('compact');
+         const range=document.getElementById('tab-width'), size=document.getElementById('tab-size');
+         window.lowLayout=next=>{{ Object.assign(layout,next); renderLayout(); }};
+         range.oninput=()=>{{size.textContent=range.value+' px'}};
+         range.onchange=()=>{{layout.tab_width=Number(range.value);saveLayout()}};
          function renderLayout() {{
+           range.value=layout.tab_width;
+           range.oninput();
            document.querySelectorAll('[data-edge]').forEach(el=>{{
              el.classList.toggle('active',el.dataset.edge===layout.edge);
              el.setAttribute('aria-pressed',el.dataset.edge===layout.edge);
@@ -302,6 +313,7 @@ fn format_time(secs: u64) -> String {
 pub fn page_title(url: &str) -> Option<String> {
     let path = url.strip_prefix("low://")?.trim_matches('/');
     let title = match path {
+        "energy" if crate::preview_enabled() => "⚡ LOW Energy",
         "home" => "Новая вкладка",
         "about" => "О браузере",
         "help" => "Команды",
@@ -312,4 +324,31 @@ pub fn page_title(url: &str) -> Option<String> {
         _ => return None,
     };
     Some(title.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_keeps_search_and_navigation_below_local_wordmark() {
+        let home = render(
+            "low://home",
+            &PageCtx {
+                session: "test".into(),
+                tab_count: 1,
+                blocked: 0,
+                blocklist_size: 0,
+                settings: Settings::default(),
+                bookmarks: vec![],
+                history: vec![],
+            },
+        );
+        let (header, below) = home.split_once("</header>").unwrap();
+        assert!(header.contains(r#"role="img" aria-label="LOW-BROWSER""#));
+        assert!(header.contains(include_str!("../assets/wordmark.svg")));
+        assert!(below.contains(r#"id="q" name="q""#));
+        assert!(below.contains("cmd:'open',value:v"));
+        assert!(below.contains("low://settings"));
+    }
 }

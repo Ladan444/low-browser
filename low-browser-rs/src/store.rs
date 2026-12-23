@@ -27,14 +27,26 @@ pub enum Edge {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct TabLayout {
+    pub sidebar_width: u16,
+    pub tab_width: u16,
     pub edge: Edge,
     pub compact: bool,
+}
+impl TabLayout {
+    pub fn normalized(mut self) -> Self {
+        self.sidebar_width = self.sidebar_width.clamp(160, 420);
+        self.tab_width = self.tab_width.clamp(112, 340);
+        self
+    }
 }
 impl Default for TabLayout {
     fn default() -> Self {
         Self {
             edge: Edge::Top,
+            sidebar_width: 236,
+            tab_width: 214,
             compact: true,
         }
     }
@@ -142,8 +154,11 @@ impl Store {
         &self.disk.settings
     }
 
+    pub fn preview_width(&mut self, width: u16) {
+        self.disk.settings.layout.sidebar_width = width.clamp(160, 420);
+    }
     pub fn set_layout(&mut self, layout: TabLayout) {
-        self.disk.settings.layout = layout;
+        self.disk.settings.layout = layout.normalized();
         self.save();
     }
     pub fn set_search(&mut self, id: &str) {
@@ -276,12 +291,26 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn old_layout_gets_widths_and_invalid_sizes_are_clamped() {
+        let old: TabLayout = serde_json::from_str(r#"{"edge":"left","compact":false}"#).unwrap();
+        assert_eq!((old.sidebar_width, old.tab_width), (236, 214));
+        let bounded = TabLayout {
+            sidebar_width: 0,
+            tab_width: u16::MAX,
+            ..old
+        }
+        .normalized();
+        assert_eq!((bounded.sidebar_width, bounded.tab_width), (160, 340));
+    }
+    #[test]
     fn legacy_layout() {
         let mut disk:OnDisk=serde_json::from_str(r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":false},"bookmarks":[{"title":"Test","url":"https://example.org"}]}"#).unwrap();
         assert_eq!(disk.settings.layout, TabLayout::default());
         disk.settings.layout = TabLayout {
             edge: Edge::Right,
             compact: false,
+            sidebar_width: 320,
+            tab_width: 140,
         };
         let saved: OnDisk = serde_json::from_str(&serde_json::to_string(&disk).unwrap()).unwrap();
         assert_eq!(saved.settings.layout, disk.settings.layout);

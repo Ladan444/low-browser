@@ -22,6 +22,14 @@ pub fn run(session: String) -> ! {
     let proxy = event_loop.create_proxy();
     let mut app = App::new(proxy, session);
     let _ = event_loop.run_app(&mut app);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(updater) = app
+        .engine
+        .as_mut()
+        .and_then(|engine| engine.updater.as_mut())
+    {
+        updater.finish();
+    }
     std::process::exit(0);
 }
 
@@ -32,6 +40,37 @@ struct WinitSpawner {
 }
 
 impl ChildSpawner for WinitSpawner {
+    #[cfg(windows)]
+    fn maximized(&self) -> bool {
+        self.window.is_maximized()
+    }
+    #[cfg(windows)]
+    fn window_action(&self, action: &str) {
+        use winit::window::ResizeDirection::*;
+        match action {
+            "minimize" => self.window.set_minimized(true),
+            "maximize" => self.window.set_maximized(!self.window.is_maximized()),
+            "move" => {
+                let _ = self.window.drag_window();
+            }
+            _ => {
+                let dir = match action {
+                    "n" => North,
+                    "s" => South,
+                    "e" => East,
+                    "w" => West,
+                    "ne" => NorthEast,
+                    "nw" => NorthWest,
+                    "se" => SouthEast,
+                    "sw" => SouthWest,
+                    _ => return,
+                };
+                if !self.window.is_maximized() {
+                    let _ = self.window.drag_resize_window(dir);
+                }
+            }
+        }
+    }
     fn spawn_chrome(&mut self, ctx: &SpawnCtx, bounds: Rect) -> wry::Result<wry::WebView> {
         build_chrome_builder(ctx, bounds).build_as_child(&self.window)
     }
@@ -76,6 +115,15 @@ impl ApplicationHandler<AppEvent> for App {
             .with_title("LOW-BROWSER")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0));
+        #[cfg(windows)]
+        let attributes = if crate::custom_frame() {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes
+                .with_decorations(false)
+                .with_undecorated_shadow(true)
+        } else {
+            attributes
+        };
         let window = event_loop
             .create_window(attributes)
             .expect("не удалось создать окно");
@@ -85,6 +133,8 @@ impl ApplicationHandler<AppEvent> for App {
         let logical = size.to_logical::<f64>(self.scale_factor);
 
         let proxy = self.proxy.take().expect("proxy уже использован");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let mut updater = crate::update::Updater::new(proxy.clone());
         let session = self.session.take().expect("session уже использован");
         let proxy_arc: Arc<dyn Fn(AppEvent)> = Arc::new(move |event| {
             let _ = proxy.send_event(event);
@@ -100,6 +150,11 @@ impl ApplicationHandler<AppEvent> for App {
         if let Err(error) = engine.start(logical.width.max(1.0), logical.height.max(1.0)) {
             eprintln!("Ошибка: не удалось создать webview: {error}");
             std::process::exit(1);
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            updater.start_check();
+            engine.updater = Some(updater);
         }
         self.engine = Some(engine);
     }

@@ -24,10 +24,10 @@ button:hover,select:hover,.tab:hover{background:#222d3a;color:#fff}
 #layout{width:34px;height:34px;appearance:none;color:transparent;background:center no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 20 20' fill='none' stroke='%23acbbca' stroke-width='1.5'%3E%3Crect x='2' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M8 3v14'/%3E%3C/svg%3E")}
 #layout:hover{background-color:#222d3a}
 option{background:#18222e;color:#edf4ff}
-.tabs{position:absolute;inset:0 0 auto;height:var(--strip);padding:5px 9px;gap:5px;background:#0d1219;overflow:auto;scrollbar-width:none}
+.tabs{position:absolute;inset:0 0 auto;height:var(--strip);padding:5px 9px;gap:5px;background:var(--base);overflow:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 [data-edge=bottom] .tabs{top:auto;bottom:0}
-.tab{height:34px;flex:0 1 214px;min-width:112px;gap:9px;padding:0 8px;border:1px solid transparent;border-radius:9px;color:#9eafbf;cursor:pointer;white-space:nowrap;font-size:12px}
+.tab{height:34px;flex:0 0 var(--tab-width,214px);min-width:112px;gap:9px;padding:0 8px;border:1px solid transparent;border-radius:9px;color:#9eafbf;cursor:pointer;white-space:nowrap;font-size:12px}
 .tab.active{background:#1b3335;border-color:#30534e;color:#dbfff4}
 .title{flex:1;overflow:hidden;text-overflow:ellipsis}
 .glyph{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:6px;color:var(--ink,var(--mint));background:#ffffff09;font:bold 13px Consolas,monospace}
@@ -48,10 +48,41 @@ option{background:#18222e;color:#edf4ff}
 [data-edge=top] .statusline{top:calc(var(--strip) + 8px)}
 .statusline.show{display:block}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+/* The first row doubles as the window title bar on Windows. */
+#caption,#grip,#brand,#frame,#update[hidden]{display:none}
+.frameless #brand{display:flex;align-items:center;position:absolute;inset:0 auto auto 0;height:var(--nav);width:74px;padding-left:16px;font:bold 16px Consolas,monospace;color:var(--mint);letter-spacing:-.4px}
+.frameless #brand span{color:#e2ebf5}
+.frameless #caption{position:absolute;top:0;right:0;height:var(--nav);display:flex;align-items:center;padding:0 5px 0 12px;gap:2px}
+.frameless #caption button{height:34px;width:40px;font:14px "Segoe MDL2 Assets",sans-serif}
+#caption [data-action=close]:hover{background:#bd394b;color:#fff}
+.frameless[data-edge=top] :is(#caption,#brand){height:var(--strip)}
+.frameless[data-edge=top] .tabs{left:74px;right:186px;padding-inline:0}
+.frameless:not([data-edge=top]) .navbar{padding:0 180px 0 74px}
+.frameless .navbar{border-bottom-color:#232f3a}
+.frameless .statusline{right:210px}
+.frameless #frame{display:block}
+#frame div{position:absolute;z-index:5}
+.maximized #frame{visibility:hidden}
+.side:not(.compact) #grip,.side.open #grip{display:flex;justify-content:center;align-items:center;position:absolute;top:var(--nav);bottom:0;width:8px;left:calc(var(--wide) - 8px);cursor:ew-resize;touch-action:none}
+[data-edge=right].side #grip{left:auto;right:calc(var(--wide) - 8px)}
+#grip:before{content:'';height:38px;width:3px;background:#485968;border-radius:4px}
+#grip:hover:before,.resizing #grip:before{height:100%;background:var(--mint)}
+#update{height:30px;font:12px Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:176px}
+#update.available{background:#1b3836;color:var(--mint);padding:0 9px;border:1px solid #335953}
+#update:disabled{opacity:.68}
+@media(max-width:940px){.navbar{gap:1px}.nav-btn{width:29px}.frameless:not([data-edge=top]) .navbar{padding-right:154px}.address{margin:0 2px}.address .prompt{display:none}}
+.low-preview{--base:#141711;--line:#39402d;--mint:#B3BF91}
+.low-preview .address{background:#22271d;border-color:#626c50}
+.low-preview .address:focus-within{border-color:var(--mint);box-shadow:0 0 0 1px var(--mint)}
+.low-preview .tab.active{background:#515B36;color:white;border-color:#B3BF91}
+.low-preview .tab.active :is(.glyph,.close){color:white}
+.low-preview #energy{color:var(--mint)}
+.low-preview button:hover:not(#quit){background:#39402d;color:white}
 </style>
 </head>
 <body data-edge="top">
 
+<div id="brand"><span>low</span>_</div>
 <div class="tabs" id="tabs" role="tablist" aria-label="Вкладки"></div>
 
 <form class="navbar" id="navbar" autocomplete="off">
@@ -64,14 +95,23 @@ option{background:#18222e;color:#edf4ff}
     <input id="addr" name="addr" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="адрес, запрос или /команда — /help" aria-label="Адресная строка">
   </label>
   <button type="button" class="nav-btn star" id="star" title="Закладка (Alt+B)" aria-label="Закладка">☆</button>
+  <button type="button" class="nav-btn" id="energy" hidden title="LOW Adaptive Energy Power · превью" aria-label="Режимы энергопотребления">⚡︎</button>
   <select id="layout" aria-label="Расположение вкладок" title="Расположение вкладок">
     <option value="top">Сверху</option><option value="bottom">Снизу</option>
     <option value="left-mini">Слева · компактно</option><option value="left">Слева · широко</option>
     <option value="right-mini">Справа · компактно</option><option value="right">Справа · широко</option>
   </select>
+  <button type="button" id="update" hidden>↓</button>
   <button type="button" class="nav-btn" id="settings" title="Настройки" aria-label="Настройки">⚙</button>
 </form>
 
+<div id="caption">
+  <button data-action="minimize" title="Свернуть" aria-label="Свернуть">&#xE921;</button>
+  <button data-action="maximize" title="Развернуть или восстановить" aria-label="Развернуть или восстановить">&#xE922;</button>
+  <button data-action="close" title="Закрыть" aria-label="Закрыть">&#xE8BB;</button>
+</div>
+<div id="frame"></div>
+<div id="grip" role="separator" aria-orientation="vertical" aria-label="Ширина панели" tabindex="0" aria-valuemin="160" aria-valuemax="420" title="Перетащите для изменения ширины"></div>
 <div class="statusline" id="status" role="status"></div>
 
 <script>
@@ -95,10 +135,89 @@ option{background:#18222e;color:#edf4ff}
   }
 
   const body = document.body, picker = document.getElementById('layout');
-  let hoverTimer, previousLayout;
+  let hoverTimer, previousLayout, drag;
+  const grip=document.getElementById('grip');
+  const windowAction=value=>send({cmd:'window',value});
+  for(const dir of ['n','s','e','w','ne','nw','se','sw']) {
+    const edge=document.createElement('div');
+    for(const [letter,side] of Object.entries({n:'top',s:'bottom',e:'right',w:'left'})){
+      if(dir.includes(letter)) edge.style[side]='0';
+    }
+    const corner=dir.length===2;
+    edge.style.width=corner?'8px':dir==='n'||dir==='s'?'100%':'4px';
+    edge.style.height=corner?'8px':dir==='e'||dir==='w'?'100%':'4px';
+    edge.style.cursor=dir+'-resize';
+    edge.onmousedown=e=>{if(e.button===0)windowAction(dir)};
+    document.getElementById('frame').append(edge);
+  }
+  document.querySelectorAll('[data-action]').forEach(button=>{
+    button.onclick=()=>windowAction(button.dataset.action);
+  });
+  document.addEventListener('mousedown',e=>{
+    if(!body.classList.contains('frameless') || e.button!==0) return;
+    if(e.target.closest('#brand') || e.target.id==='navbar' || e.target.id==='caption'
+       || (e.target===tabsEl && body.dataset.edge==='top')){
+      e.preventDefault();
+      windowAction(e.detail===2?'maximize':'move');
+    }
+  });
+  const energy=document.getElementById('energy');
+  energy.onclick=()=>send({cmd:'energy-preview'});
+  const update=document.getElementById('update');
+  window.lowUpdate=({label,hint,install,busy})=>{
+    update.hidden=false;
+    update.textContent=label;
+    update.title=hint;
+    update.setAttribute('aria-label',hint);
+    update.disabled=busy;
+    update.classList.toggle('available',install);
+    update.onclick=e=>{
+      if(e.isTrusted) send({cmd:install?'install-update':'check-update'});
+    };
+  };
+  function widthTo(px,commit) {
+    const width=Math.max(160,Math.min(420,Math.round(px)));
+    body.style.setProperty('--wide',width+'px');
+    grip.setAttribute('aria-valuenow',width);
+    if(commit) send({cmd:'tab-layout',drag:true,value:{...window.__low.state.layout,sidebar_width:width}});
+    else send({cmd:'rail-preview',value:width});
+  }
+  grip.onpointerdown=e=>{
+    if(e.button!==0 || drag) return;
+    clearTimeout(hoverTimer);
+    grip.setPointerCapture(e.pointerId);
+    body.classList.add('resizing');
+    const start=window.__low.state.layout.sidebar_width;
+    drag={start,px:start,x:e.clientX,sign:body.dataset.edge==='left'?1:-1};
+  };
+  grip.onpointermove=e=>{
+    if(!drag) return;
+    drag.px=drag.start+(e.clientX-drag.x)*drag.sign;
+    if(!drag.frame) drag.frame=requestAnimationFrame(()=>{
+      if(drag){drag.frame=0;widthTo(drag.px,false)}
+    });
+  };
+  function finish(cancel) {
+    if(!drag) return;
+    cancelAnimationFrame(drag.frame);
+    widthTo(cancel?drag.start:drag.px,true);
+    drag=null;
+    body.classList.remove('resizing');
+    if(!tabsEl.matches(':hover')&&!grip.matches(':hover')) expand(false);
+  }
+  grip.onpointerup=()=>finish(false);
+  grip.onlostpointercapture=grip.onpointercancel=()=>finish(true);
+  grip.ondblclick=()=>widthTo(236,true);
+  grip.onkeydown=e=>{
+    if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();
+    widthTo(window.__low.state.layout.sidebar_width+(e.key==='ArrowRight'?8:-8)*(body.dataset.edge==='left'?1:-1),true);
+  };
+  grip.onpointerenter=()=>clearTimeout(hoverTimer);
+  grip.onpointerleave=()=>{if(!drag&&!tabsEl.matches(':hover'))hoverTimer=setTimeout(()=>expand(false),180)};
   function expand(value) {
     clearTimeout(hoverTimer);
-    if (!body.classList.contains('compact') || body.classList.contains('open') === value) return;
+    if (drag || !body.classList.contains('compact') || body.classList.contains('open') === value) return;
     body.classList.toggle('open',value);
     send({cmd:'rail-hover',value});
   }
@@ -112,14 +231,14 @@ option{background:#18222e;color:#edf4ff}
   });
   tabsEl.addEventListener('focusin', e => { if(e.target.matches(':focus-visible')) expand(true); });
   tabsEl.addEventListener('focusout', e => { if(!tabsEl.contains(e.relatedTarget) && !tabsEl.matches(':hover')) expand(false); });
-  window.addEventListener('blur', () => { if (!tabsEl.matches(':hover')) expand(false); });
+  window.addEventListener('blur', () => { if (!tabsEl.matches(':hover') && !grip.matches(':hover')) expand(false); });
   tabsEl.addEventListener('wheel', e => {
     if(!body.classList.contains('side') && e.deltaY) tabsEl.scrollLeft += e.deltaY;
   });
   picker.onchange = () => {
     const [edge,mini] = picker.value.split('-');
     const compact = ['left','right'].includes(edge) ? !!mini : window.__low.state.layout.compact;
-    send({cmd:'tab-layout',value:{edge,compact}});
+    send({cmd:'tab-layout',value:{...window.__low.state.layout,edge,compact}});
     picker.blur();
   };
   document.getElementById('settings').onclick = () => send({cmd:'open', value:'low://settings'});
@@ -127,6 +246,14 @@ option{background:#18222e;color:#edf4ff}
     const {edge,compact} = state.layout;
     const side = edge==='left'||edge==='right';
     const key = edge + (side && compact ? '-mini' : '');
+    body.classList.toggle('low-preview',state.preview);
+    energy.hidden=!state.preview;
+    body.classList.toggle('frameless',state.frameless);
+    body.style.setProperty('--tab-width',state.layout.tab_width+'px');
+    if(!drag){
+      body.style.setProperty('--wide',state.layout.sidebar_width+'px');
+      grip.setAttribute('aria-valuenow',state.layout.sidebar_width);
+    }
     if(previousLayout===key) return;
     previousLayout = key;
     clearTimeout(hoverTimer);
