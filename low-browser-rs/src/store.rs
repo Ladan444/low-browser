@@ -62,6 +62,17 @@ pub struct Settings {
     pub block_ads: bool,
     #[serde(default)]
     pub layout: TabLayout,
+    #[serde(default, deserialize_with = "read_budget")]
+    pub power: crate::energy::Budget,
+}
+
+// An incompatible power setting must not make the entire profile unreadable.
+fn read_budget<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::energy::Budget, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<crate::energy::Budget>(value)
+        .ok()
+        .filter(|b| b.valid())
+        .unwrap_or_default())
 }
 
 impl Default for Settings {
@@ -71,6 +82,7 @@ impl Default for Settings {
             homepage: "low://home".into(),
             block_ads: true,
             layout: TabLayout::default(),
+            power: Default::default(),
         }
     }
 }
@@ -160,6 +172,11 @@ impl Store {
     pub fn set_layout(&mut self, layout: TabLayout) {
         self.disk.settings.layout = layout.normalized();
         self.save();
+    }
+    #[cfg(windows)]
+    pub fn set_power(&mut self, power: crate::energy::Budget) -> bool {
+        self.disk.settings.power = power;
+        self.write_snapshot().is_ok()
     }
     pub fn set_search(&mut self, id: &str) {
         if matches!(id, "duckduckgo" | "google" | "brave") {
@@ -277,13 +294,17 @@ impl Store {
     }
 
     fn save(&self) {
-        let Some(path) = &self.path else { return };
+        let _ = self.write_snapshot();
+    }
+
+    fn write_snapshot(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
-        if let Ok(json) = serde_json::to_string_pretty(&self.disk) {
-            let _ = std::fs::write(path, json);
-        }
+        std::fs::write(path, serde_json::to_vec_pretty(&self.disk)?)
     }
 }
 
@@ -306,6 +327,7 @@ mod tests {
     fn legacy_layout() {
         let mut disk:OnDisk=serde_json::from_str(r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":false},"bookmarks":[{"title":"Test","url":"https://example.org"}]}"#).unwrap();
         assert_eq!(disk.settings.layout, TabLayout::default());
+        assert_eq!(disk.settings.power, crate::energy::Budget::default());
         disk.settings.layout = TabLayout {
             edge: Edge::Right,
             compact: false,
@@ -315,6 +337,42 @@ mod tests {
         let saved: OnDisk = serde_json::from_str(&serde_json::to_string(&disk).unwrap()).unwrap();
         assert_eq!(saved.settings.layout, disk.settings.layout);
         assert_eq!(saved.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn bad_power_setting_keeps_other_preferences() {
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        settings["search"] = "brave".into();
+        for value in [
+            serde_json::json!({"cpu":0}),
+            serde_json::json!({"mode":"absent"}),
+            serde_json::json!({"ram":-9}),
+        ] {
+            settings["power"] = value;
+            let parsed: Settings = serde_json::from_value(settings.clone()).unwrap();
+            assert_eq!(parsed.search, "brave");
+            assert_eq!(parsed.power, crate::energy::Budget::default());
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn persist_power_with_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::in_memory();
+        let path = dir.path().join(FILE_NAME);
+        store.path = Some(path.clone());
+        store.toggle_bookmark("fixture", "https://example.org/");
+        let b = crate::energy::Budget {
+            mode: crate::energy::Mode::Adaptive,
+            cpu: 8,
+            ram: 768,
+            discard: true,
+        };
+        assert!(store.set_power(b));
+        let disk: OnDisk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(disk.settings.power, b);
+        assert_eq!(disk.bookmarks.len(), 1);
     }
 
     #[test]

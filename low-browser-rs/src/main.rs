@@ -8,6 +8,8 @@
 mod assets;
 mod energy;
 mod engine;
+#[cfg(windows)]
+mod meter;
 mod model;
 mod pages;
 mod privacy;
@@ -47,7 +49,7 @@ fn print_help() {
         "LOW-BROWSER v{VERSION} — тихий терминальный браузер\n\n\
          Использование: low-browser [--portable] [--low-preview] [--native-frame] [--help] [--version]\n\n\
          --portable   хранить данные в подпапке data/ рядом с исполняемым файлом\n\
-         --low-preview   предпросмотр LOW и панели энергии\n\
+         --low-preview   открыть доступ к демонстрации low://energy\n\
          --print-energy-preview   вывести HTML панели без запуска окна\n\
          --native-frame  системная рамка Windows\n\
          --help       эта справка\n\

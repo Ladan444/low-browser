@@ -65,6 +65,15 @@ jobs:
       - name: Build release
         working-directory: low-browser-rs
         run: cargo build --release --locked
+      - name: Check packaged version
+        working-directory: low-browser-rs
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          $binary = if ($IsWindows) { './target/release/low-browser.exe' } else { './target/release/low-browser' }
+          $actual = & $binary --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "low-browser $version") { throw 'Binary version mismatch' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Release tag mismatch' }
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -113,6 +122,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проверить версию и описание релиза
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tomllib.loads(pathlib.Path("low-browser-rs/Cargo.toml").read_text())["package"]["version"]
+          if tag != f"v{version}" or not pathlib.Path(f"releases/{tag}.md").is_file():
+              raise SystemExit("Tag, Cargo version and release notes must match")
+          PY
       - name: Скачать артефакты сборки
         uses: actions/download-artifact@v4
         with:
@@ -142,22 +163,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          cat > notes.md <<'NOTES'
-          ## Что изменилось
-
-          - На домашней странице появился пиксельный логотип LOW-BROWSER.
-          - Потяните внутреннюю границу боковой панели, чтобы изменить её ширину. Двойной щелчок сбрасывает ширину. Для горизонтальных вкладок откройте `/settings`.
-          - В Windows кнопки окна встроены в верхнюю панель. Для возврата системной рамки запустите браузер с `--native-frame`.
-          - Windows x64 проверяет GitHub Releases при запуске. Установка доступной версии начинается по кнопке. После установки перезапустите браузер вручную.
-          - Параметр `--low-preview` включает экспериментальную палитру и кнопку ⚡ рядом с закладками. Это макет панели энергопотребления. Ограничения CPU и памяти пока не применяются.
-
-          **Переход с v0.0.1 выполняется вручную.** Перед заменой файлов закройте браузер и сохраните резервную копию папки `data` переносной версии.
-
-          ## Установка
-
-          - **Windows x64** — распакуйте `low-browser-portable-windows-x86_64.zip` в отдельную папку и запустите `low-browser.exe` рядом с `portable.txt`. Нужен WebView2 Runtime.
-          - **Linux x86_64** — распакуйте `low-browser-linux-x86_64.tar.gz`. Нужны GTK 3 и WebKitGTK 4.1. Рекомендуется X11 или XWayland.
-
-          Сборки не подписаны. Контрольные суммы архивов находятся в `SHA256SUMS.txt`.
-          NOTES
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file notes.md dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file "../releases/$TAG.md" dist/*

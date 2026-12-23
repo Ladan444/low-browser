@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<p>Local LOW fixture</p>
+<script>
+const role=location.search.slice(1);
+window.memory=new Uint8Array(12*1024*1024).fill(42);
+if(role==='draft'){
+  const box=document.body.appendChild(document.createElement('textarea'));
+  box.value='draft';
+}
+if(role==='video'){
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+  const video=document.body.appendChild(document.createElement('video'));
+  video.muted=true;
+  video.srcObject=canvas.captureStream(10);
+  setInterval(()=>{ctx.fillStyle=Date.now()%2?'red':'blue';ctx.fillRect(0,0,320,180)},100);
+  video.play();
+}
+setInterval(()=>{const end=performance.now()+12;while(performance.now()<end)memory[0]++;},250);
+document.title='Fixture';
+</script>

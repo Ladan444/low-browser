@@ -39,6 +39,14 @@ struct WinitSpawner {
     web_context: WebContext,
 }
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(crate) fn test_spawner(window: Window, dir: std::path::PathBuf) -> Box<dyn ChildSpawner> {
+    Box::new(WinitSpawner {
+        window,
+        web_context: WebContext::new(Some(dir)),
+    })
+}
+
 impl ChildSpawner for WinitSpawner {
     #[cfg(windows)]
     fn maximized(&self) -> bool {
@@ -136,7 +144,7 @@ impl ApplicationHandler<AppEvent> for App {
         #[cfg(all(windows, target_arch = "x86_64"))]
         let mut updater = crate::update::Updater::new(proxy.clone());
         let session = self.session.take().expect("session уже использован");
-        let proxy_arc: Arc<dyn Fn(AppEvent)> = Arc::new(move |event| {
+        let proxy_arc: Arc<dyn Fn(AppEvent) + Send + Sync> = Arc::new(move |event| {
             let _ = proxy.send_event(event);
         });
 

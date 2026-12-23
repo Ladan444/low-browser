@@ -6,29 +6,29 @@
 <title>LOW-BROWSER</title>
 <style>
 *{box-sizing:border-box}
-:root{color-scheme:dark;--base:#10151d;--line:#27313d;--mint:#83e5c4;--nav:52px;--strip:44px;--rail:56px;--wide:236px}
-body{margin:0;background:var(--base);color:#e1eaf2;font:13px "Cascadia Mono",Consolas,monospace;overflow:hidden;user-select:none}
+:root{color-scheme:dark;--base:#141711;--line:#39402d;--mint:#B3BF91;--nav:52px;--strip:44px;--rail:56px;--wide:236px}
+body{margin:0;background:var(--base);color:#eff2e7;font:13px "Cascadia Mono",Consolas,monospace;overflow:hidden;user-select:none}
 button,select,input{font:inherit;color:inherit;background:none;border:0;min-width:0}
-button,select{cursor:pointer;border-radius:8px;color:#acbbca}
-button:hover,select:hover,.tab:hover{background:#222d3a;color:#fff}
+button,select{cursor:pointer;border-radius:8px;color:#c3ccb6}
+button:hover,select:hover,.tab:hover{background:#353d29;color:#fff}
 :focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
 .navbar,.tabs,.tab,.address{display:flex;align-items:center}
 .navbar{position:absolute;top:0;width:100%;height:var(--nav);padding:0 12px;gap:4px;border-bottom:1px solid var(--line)}
 [data-edge=top] .navbar{top:var(--strip)}
 .nav-btn,.new-tab{width:34px;height:34px;flex:none;font:20px "Segoe UI Symbol",sans-serif}
-.address{flex:1;min-width:0;gap:10px;height:35px;padding:0 12px;margin:0 6px;border:1px solid #2b3747;background:#1a222e;border-radius:10px}
+.address{flex:1;min-width:0;gap:10px;height:35px;padding:0 12px;margin:0 6px;border:1px solid #2b3747;background:#22271d;border-radius:10px}
 .address:focus-within{border-color:var(--mint);box-shadow:0 0 0 2px #76dec014}
 .prompt,.saved{color:var(--mint)}
 #addr{outline:none;flex:1;user-select:text}
-#addr::placeholder{color:#92a3b8}
+#addr::placeholder{color:#abb899}
 #layout{width:34px;height:34px;appearance:none;color:transparent;background:center no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 20 20' fill='none' stroke='%23acbbca' stroke-width='1.5'%3E%3Crect x='2' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M8 3v14'/%3E%3C/svg%3E")}
-#layout:hover{background-color:#222d3a}
-option{background:#18222e;color:#edf4ff}
+#layout:hover{background-color:#353d29}
+option{background:#22271d;color:#edf4ff}
 .tabs{position:absolute;inset:0 0 auto;height:var(--strip);padding:5px 9px;gap:5px;background:var(--base);overflow:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 [data-edge=bottom] .tabs{top:auto;bottom:0}
-.tab{height:34px;flex:0 0 var(--tab-width,214px);min-width:112px;gap:9px;padding:0 8px;border:1px solid transparent;border-radius:9px;color:#9eafbf;cursor:pointer;white-space:nowrap;font-size:12px}
-.tab.active{background:#1b3335;border-color:#30534e;color:#dbfff4}
+.tab{height:34px;flex:0 0 var(--tab-width,214px);min-width:112px;gap:9px;padding:0 8px;border:1px solid transparent;border-radius:9px;color:#bec9ae;cursor:pointer;white-space:nowrap;font-size:12px}
+.tab.active{background:#303a25;border-color:#30534e;color:#dbfff4}
 .title{flex:1;overflow:hidden;text-overflow:ellipsis}
 .glyph{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:6px;color:var(--ink,var(--mint));background:#ffffff09;font:bold 13px Consolas,monospace}
 .close{width:20px;height:20px;flex:none;font-size:16px;padding:0}
@@ -36,7 +36,7 @@ option{background:#18222e;color:#edf4ff}
 .side .tabs{inset:var(--nav) auto 0 0;height:auto;width:var(--wide);padding:9px 7px;flex-direction:column;border-right:1px solid var(--line);align-items:stretch}
 [data-edge=right] .tabs{left:auto;right:0;border-left:1px solid var(--line);border-right:none}
 .side .tab{flex:0 0 40px;min-width:0;animation:appear .14s ease-out}
-.side .new-tab{width:100%;background:#151e28}
+.side .new-tab{width:100%;background:#22271d}
 .side.compact:not(.open) .tabs{width:var(--rail)}
 .compact:not(.open) .title,.compact:not(.open) .close{display:none}
 .compact:not(.open) .tab{justify-content:center;padding:0}
@@ -44,21 +44,21 @@ option{background:#18222e;color:#edf4ff}
 [data-edge=right].compact.open .title{text-align:right}
 .side.open .title{animation:appear .16s ease-out}
 @keyframes appear{from{opacity:.3}to{opacity:1}}
-.statusline{display:none;pointer-events:none;position:absolute;top:8px;right:144px;max-width:48%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;background:#1b3335;color:#c0ffe8;padding:8px 14px;border-radius:8px}
+.statusline{display:none;pointer-events:none;position:absolute;top:8px;right:144px;max-width:48%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;background:#303a25;color:#eff2e7;padding:8px 14px;border-radius:8px}
 [data-edge=top] .statusline{top:calc(var(--strip) + 8px)}
 .statusline.show{display:block}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 /* The first row doubles as the window title bar on Windows. */
 #caption,#grip,#brand,#frame,#update[hidden]{display:none}
 .frameless #brand{display:flex;align-items:center;position:absolute;inset:0 auto auto 0;height:var(--nav);width:74px;padding-left:16px;font:bold 16px Consolas,monospace;color:var(--mint);letter-spacing:-.4px}
-.frameless #brand span{color:#e2ebf5}
+.frameless #brand span{color:#eff2e7}
 .frameless #caption{position:absolute;top:0;right:0;height:var(--nav);display:flex;align-items:center;padding:0 5px 0 12px;gap:2px}
 .frameless #caption button{height:34px;width:40px;font:14px "Segoe MDL2 Assets",sans-serif}
 #caption [data-action=close]:hover{background:#bd394b;color:#fff}
 .frameless[data-edge=top] :is(#caption,#brand){height:var(--strip)}
 .frameless[data-edge=top] .tabs{left:74px;right:186px;padding-inline:0}
 .frameless:not([data-edge=top]) .navbar{padding:0 180px 0 74px}
-.frameless .navbar{border-bottom-color:#232f3a}
+.frameless .navbar{border-bottom-color:#39402d}
 .frameless .statusline{right:210px}
 .frameless #frame{display:block}
 #frame div{position:absolute;z-index:5}
@@ -68,16 +68,55 @@ option{background:#18222e;color:#edf4ff}
 #grip:before{content:'';height:38px;width:3px;background:#485968;border-radius:4px}
 #grip:hover:before,.resizing #grip:before{height:100%;background:var(--mint)}
 #update{height:30px;font:12px Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:176px}
-#update.available{background:#1b3836;color:var(--mint);padding:0 9px;border:1px solid #335953}
+#update.available{background:#39402d;color:var(--mint);padding:0 9px;border:1px solid #335953}
 #update:disabled{opacity:.68}
 @media(max-width:940px){.navbar{gap:1px}.nav-btn{width:29px}.frameless:not([data-edge=top]) .navbar{padding-right:154px}.address{margin:0 2px}.address .prompt{display:none}}
-.low-preview{--base:#141711;--line:#39402d;--mint:#B3BF91}
-.low-preview .address{background:#22271d;border-color:#626c50}
-.low-preview .address:focus-within{border-color:var(--mint);box-shadow:0 0 0 1px var(--mint)}
-.low-preview .tab.active{background:#515B36;color:white;border-color:#B3BF91}
-.low-preview .tab.active :is(.glyph,.close){color:white}
-.low-preview #energy{color:var(--mint)}
-.low-preview button:hover:not(#quit){background:#39402d;color:white}
+body .address{background:#22271d;border-color:#626c50}
+body .address:focus-within{border-color:var(--mint);box-shadow:0 0 0 1px var(--mint)}
+body .tab.active{background:#515B36;color:white;border-color:#B3BF91}
+body .tab.active :is(.glyph,.close){color:white}
+#energy{color:var(--mint)}
+.tab.sleeping .glyph{background:transparent;color:var(--mint);font-size:18px}
+.tab.sleeping .title{color:#c3ccb6}
+#power{width:min(720px,94vw);max-height:88vh;overflow:auto;background:var(--base);color:inherit;border:1px solid var(--line);border-radius:16px;padding:24px;line-height:1.55;box-shadow:0 20px 70px #0006}
+#power::backdrop{background:#080c12ce}
+#power h2{margin:0;font-size:19px}
+#power small,#power output,#powerNotice{color:var(--mint)}
+#power p{color:#c3ccb6;margin:5px 0 15px}
+#power button{border:1px solid var(--line);padding:7px 10px;color:inherit;white-space:nowrap;flex:none}
+#power button:hover,#power button[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
+#power button.danger{color:#ffb5ad;border-color:#985752}
+#power header,.powerRow{display:flex;align-items:center;gap:10px}
+#power header{justify-content:space-between;margin-bottom:16px}
+.powerRow{border-top:1px solid var(--line);padding:12px 0}
+.powerRow > div{flex:1;min-width:0}
+.powerRow strong,.powerRow small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#powerNotice{min-height:1.6em;margin-bottom:8px}
+#discardWarning{padding:12px;background:#302226;border-radius:10px;margin-bottom:10px}
+#discardWarning p{color:#ffe1d8;overflow-wrap:anywhere}
+#powerStats{margin-left:10px}
+body button:hover:not([data-action=close]){background:#39402d;color:white}
+#budgets{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;margin:12px 0}
+#modes,#autoLine,#modeHelp{grid-column:1/-1}
+#modes{display:flex;gap:6px;padding:4px;background:#0e100c;border-radius:12px}
+#modes label{flex:1;position:relative;text-align:center;cursor:pointer}
+#modes input{position:absolute;opacity:0}
+#modes span{display:block;border-radius:8px;padding:9px}
+#modes input:checked+span,#power #savePower{background:#515B36;color:white;border:1px solid #B3BF91}
+#modes input:focus-visible+span{outline:2px solid #eff2e7}
+#budgets input[type=number]{background:#22271d;border-radius:7px;padding:7px 10px;width:98px;border:1px solid #75815c}
+#autoLine{cursor:pointer}
+#autoLine input{accent-color:var(--mint);vertical-align:middle}
+#powerMeter{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}
+#powerMeter div{background:#22271d;border-radius:10px;padding:10px 14px}
+#powerMeter strong{font-size:16px}
+#powerMeter progress{accent-color:var(--mint);display:block;height:7px;width:100%;margin-top:7px}
+#powerMeter .over{color:#ffcb86;accent-color:#ffcb86}
+#power #modeHelp{margin:0;color:#d0d6c6}
+#power p,#power .powerRow small{color:#c3ccb6}
+#power header{position:sticky;top:-24px;background:var(--base);z-index:2;padding:10px 0}
+#powerNotice:empty{display:none}
+#powerMeter[hidden],#budgets[hidden]{display:none}
 </style>
 </head>
 <body data-edge="top">
@@ -95,7 +134,7 @@ option{background:#18222e;color:#edf4ff}
     <input id="addr" name="addr" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="адрес, запрос или /команда — /help" aria-label="Адресная строка">
   </label>
   <button type="button" class="nav-btn star" id="star" title="Закладка (Alt+B)" aria-label="Закладка">☆</button>
-  <button type="button" class="nav-btn" id="energy" hidden title="LOW Adaptive Energy Power · превью" aria-label="Режимы энергопотребления">⚡︎</button>
+  <button type="button" class="nav-btn" id="energy" title="LOW Adaptive Energy Power" aria-haspopup="dialog" aria-label="Управление энергопотреблением">⚡︎</button>
   <select id="layout" aria-label="Расположение вкладок" title="Расположение вкладок">
     <option value="top">Сверху</option><option value="bottom">Снизу</option>
     <option value="left-mini">Слева · компактно</option><option value="left">Слева · широко</option>
@@ -113,6 +152,33 @@ option{background:#18222e;color:#edf4ff}
 <div id="frame"></div>
 <div id="grip" role="separator" aria-orientation="vertical" aria-label="Ширина панели" tabindex="0" aria-valuemin="160" aria-valuemax="420" title="Перетащите для изменения ширины"></div>
 <div class="statusline" id="status" role="status"></div>
+<dialog id="power" aria-labelledby="powerTitle">
+  <header><div><small>⚡ LOW / POWER</small><h2 id="powerTitle">LOW Adaptive Energy Power</h2></div>
+  <button id="powerClose" type="button" autofocus>Закрыть · Esc</button></header>
+  <form id="budgets" hidden>
+    <div id="modes">
+      <label><input type="radio" name="mode" value="normal"><span>Normal</span></label>
+      <label><input type="radio" name="mode" value="adaptive"><span>Adaptive</span></label>
+      <label><input type="radio" name="mode" value="potato"><span>Full Potato</span></label>
+    </div>
+    <p id="modeHelp"></p>
+    <label>CPU <input type="number" name="cpu" min="1" max="100" required> %</label>
+    <label>RAM <input type="number" name="ram" min="256" max="65536" required> МиБ</label>
+    <button id="savePower">Применить</button>
+    <label id="autoLine"><input type="checkbox" name="discard"> Выгружать проверенные вкладки при превышении бюджета. При возврате страница загрузится заново. Несохранённые данные могут потеряться.</label>
+  </form>
+  <div id="powerMeter" hidden>
+    <div>CPU · <strong id="cpuNow">—</strong><progress id="cpuBar" aria-label="Бюджет CPU"></progress></div>
+    <div>Private Bytes · <strong id="ramNow">—</strong><progress id="ramBar" aria-label="Бюджет памяти"></progress></div>
+  </div>
+  <p id="powerHint"></p>
+  <b>Вкладки</b><span id="powerStats"></span>
+  <div id="powerNotice" role="status"></div>
+  <section id="discardWarning" hidden>
+    <p></p><button id="cancelDiscard">Отмена</button> <button class="danger" id="confirmDiscard">Выгрузить вкладку</button>
+  </section>
+  <div id="powerRows"></div>
+</dialog>
 
 <script>
 (function () {
@@ -162,7 +228,108 @@ option{background:#18222e;color:#edf4ff}
     }
   });
   const energy=document.getElementById('energy');
-  energy.onclick=()=>send({cmd:'energy-preview'});
+  const power=document.getElementById('power'), rows=document.getElementById('powerRows');
+  const notice=document.getElementById('powerNotice'), warning=document.getElementById('discardWarning');
+  const command=(action,id,extra={})=>send({cmd:'energy',action,id,...extra});
+  const meter=document.getElementById('powerMeter');
+  const budgets=document.getElementById('budgets'),fields=budgets.elements;
+  const hint=document.getElementById('powerHint');
+  function modeHelp(){
+    const mode=fields.mode.value;
+    document.getElementById('modeHelp').textContent={
+      normal:'Только ручная выгрузка. Бюджеты служат ориентирами.',
+      adaptive:'После двух превышений подряд LOW проверит одну вкладку в фоне от 8 секунд.',
+      potato:'Пауза для проверенных вкладок после 3 секунд в фоне, даже если расход ниже цели.'
+    }[mode];
+    fields.discard.disabled=mode==='normal';
+    document.getElementById('autoLine').hidden=mode==='normal';
+  }
+  budgets.onchange=modeHelp;
+  budgets.onsubmit=e=>{
+    e.preventDefault();
+    command('configure',0,{budget:{mode:fields.mode.value,cpu:fields.cpu.valueAsNumber,ram:fields.ram.valueAsNumber,discard:fields.discard.checked}});
+  };
+  window.lowMeter=r=>{
+    const saved=window.__low.state.power;
+    function gauge(key,value,unit){
+      const bar=document.getElementById(key+'Bar'),label=document.getElementById(key+'Now');
+      label.textContent=(value==null?'—':value.toFixed(key==='cpu'?1:0))+' / '+saved[key]+unit;
+      bar.max=saved[key];
+      if(value==null)bar.removeAttribute('value');else bar.value=value;
+      for(const el of [bar,label])el.classList.toggle('over',value>saved[key]);
+    }
+    gauge('cpu',r?.cpu,'%');gauge('ram',r?.mib,' МиБ');
+    const mode={normal:'Normal',adaptive:'Adaptive',potato:'Full Potato'}[saved.mode];
+    const over=r && (r.cpu>saved.cpu || r.mib>saved.ram);
+    const status=r?.partial?'Неполные данные':over?'Цель превышена':'Мягкие цели';
+    const note=saved.mode==='normal'?'Управление вручную.':'Автоматика продолжит работу после закрытия панели.';
+    hint.textContent=r?mode+' · Процессов '+r.count+' · '+status+'. '+note:'Ожидание замера…';
+  };
+  energy.onclick=()=>command('open');
+  document.getElementById('powerClose').onclick=()=>command('close');
+  let selected=null;
+  function cancelDiscard(){
+    warning.hidden=true;
+    selected=null;
+  }
+  power.oncancel=e=>{e.preventDefault();if(selected)cancelDiscard();else command('close')};
+  document.getElementById('cancelDiscard').onclick=cancelDiscard;
+  document.getElementById('confirmDiscard').onclick=e=>{
+    if(selected && e.isTrusted) command('discard',selected.id,{confirmed:true,document:selected.document});
+    cancelDiscard();
+  };
+  function renderPower(state){
+    if(!state.panel){
+      if(power.open){cancelDiscard();power.close()}
+      return;
+    }
+    if(!power.open){
+      notice.textContent='';
+      meter.hidden=budgets.hidden=!state.meter;
+      if(state.meter){
+        fields.mode.value=state.power.mode;
+        fields.cpu.value=state.power.cpu;
+        fields.ram.value=state.power.ram;
+        fields.discard.checked=state.power.discard;
+        modeHelp();window.lowMeter(null);
+      }else hint.textContent='На этой платформе доступна ручная выгрузка.';
+      power.showModal();
+    }
+    if(state.status) notice.textContent=state.status;
+    const sleeping=state.tabs.filter(t=>t.sleeping).length;
+    const paused=state.tabs.filter(t=>t.paused).length;
+    document.getElementById('powerStats').textContent='Активно '+(state.tabs.length-sleeping-paused)+' · на паузе '+paused+' · выгружено '+sleeping;
+    if(selected && !state.tabs.some(t=>t.id===selected.id && !t.blocker && t.document===selected.document && t.url===selected.url))cancelDiscard();
+    const key=JSON.stringify(state.tabs);
+    if(rows._key===key)return;
+    rows._key=key;
+    rows.replaceChildren();
+    for(const tab of state.tabs){
+      const row=document.createElement('div'), label=document.createElement('div');
+      row.className='powerRow';
+      const name=document.createElement('strong'), detail=document.createElement('small');
+      name.textContent=tab.title||tab.url;
+      let host='';
+      try {host=new URL(tab.url).hostname}catch{}
+      detail.textContent=(tab.blocker||(tab.paused?'На паузе':'В фоне'))+' · '+host;
+      label.append(name,detail);row.append(label);
+      function button(title,click){
+        const b=document.createElement('button');b.textContent=title;b.onclick=click;row.append(b);return b;
+      }
+      if(tab.sleeping)button('Восстановить',()=>command('restore',tab.id));
+      else if(/^https?:/.test(tab.url)){
+        button(tab.pinned?'Снять защиту':'Защитить',()=>command('pin',tab.id)).setAttribute('aria-pressed',String(tab.pinned));
+        if(!tab.blocker)button('Выгрузить…',()=>{
+          selected=tab;
+          warning.querySelector('p').textContent='Выгрузить «'+name.textContent.slice(0,90)+'» ('+host+')? Все звонки, фреймы и поля проверить невозможно. Можно потерять ввод и прервать работу сайта. При возврате откроется только адрес, без истории и отправки форм.';
+          warning.hidden=false;
+          document.getElementById('cancelDiscard').focus();
+          warning.scrollIntoView({block:'nearest'});
+        });
+      }
+      rows.append(row);
+    }
+  }
   const update=document.getElementById('update');
   window.lowUpdate=({label,hint,install,busy})=>{
     update.hidden=false;
@@ -246,8 +413,6 @@ option{background:#18222e;color:#edf4ff}
     const {edge,compact} = state.layout;
     const side = edge==='left'||edge==='right';
     const key = edge + (side && compact ? '-mini' : '');
-    body.classList.toggle('low-preview',state.preview);
-    energy.hidden=!state.preview;
     body.classList.toggle('frameless',state.frameless);
     body.style.setProperty('--tab-width',state.layout.tab_width+'px');
     if(!drag){
@@ -273,11 +438,12 @@ option{background:#18222e;color:#edf4ff}
       this.state = state;
       place(state);
       renderTabs(state);
+      renderPower(state);
       if (!addressFocused && addrEl.value !== state.url) addrEl.value = state.url || '';
       addrEl.title = state.url || '';
       starEl.textContent = state.bookmarked ? '★' : '☆';
       starEl.classList.toggle('saved', !!state.bookmarked);
-      if (state.status) showStatus(state.status);
+      if (state.status && !state.panel) showStatus(state.status);
     },
     focusAddress: function () {
       addrEl.focus();
@@ -288,10 +454,11 @@ option{background:#18222e;color:#edf4ff}
   function renderTabs(state) {
     var html = '';
     (state.tabs || []).forEach(function (tab) {
-      let icon = "›_", ink = "#83e5c4";
+      let icon = "›_", ink = "#B3BF91";
       try { const u=new URL(tab.url); if(u.protocol!=="low:"){const host=u.hostname.replace(/^www\./,""); icon=host.charAt(0).toUpperCase(); ink="hsl(" + ([...host].reduce((v,c)=>(v*31+c.charCodeAt(0))%360,0)) + " 75% 77%)";} else icon=({settings:"⚙",bookmarks:"★",history:"◷",help:"?"})[u.hostname] || icon; } catch {}
+      if(tab.sleeping)icon='☾';else if(tab.paused)icon='Ⅱ';
       html +=
-        '<div class="tab' + (tab.active ? ' active' : '') + '" role="tab" aria-selected="' + tab.active + '" tabindex="0" data-id="' + esc(tab.id) + '" title="' + esc(tab.title + ' — ' + tab.url) + '">' +
+        '<div class="tab' + (tab.active ? ' active' : '') + (tab.sleeping?' sleeping':'') + '" role="tab" aria-selected="' + tab.active + '" tabindex="0" data-id="' + esc(tab.id) + '" title="' + (tab.sleeping?'Выгружена · ':'') + esc(tab.title + ' — ' + tab.url) + '">' +
           '<span class="glyph" style="--ink:'+ink+'">'+esc(icon)+'</span>' +
           '<span class="title">' + esc(tab.title || tab.url) + '</span>' +
           '<button class="close" type="button" data-close="' + esc(tab.id) + '" aria-label="Закрыть вкладку" title="Закрыть">×</button>' +
@@ -357,6 +524,7 @@ option{background:#18222e;color:#edf4ff}
   // Alt-сочетания обрабатываются там, где фокус: в этой оболочке (здесь),
   // либо на страницах вкладок (init-скрипт, privacy.rs). Бэкенд их не дублирует.
   document.addEventListener('keydown', function (e) {
+    if(power.open)return;
     var mod = e.altKey && !e.ctrlKey && !e.metaKey;
     if (mod) {
       var key = (e.key || '').toLowerCase();

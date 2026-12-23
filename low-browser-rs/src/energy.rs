@@ -1,4 +1,80 @@
-//! Pure eligibility probe. No WebView handles or scheduling.
+//! Unloading requires consent. Unknown activity never authorizes automation.
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Normal,
+    Adaptive,
+    Potato,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Budget {
+    pub mode: Mode,
+    pub cpu: u16,
+    pub ram: u32,
+    pub discard: bool,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Normal,
+            cpu: 25,
+            ram: 1024,
+            discard: false,
+        }
+    }
+}
+impl Budget {
+    pub fn valid(self) -> bool {
+        (1..=100).contains(&self.cpu) && (256..=65536).contains(&self.ram)
+    }
+    #[cfg(windows)]
+    pub fn over(self, r: crate::meter::Reading) -> bool {
+        !r.partial && (r.cpu.is_some_and(|cpu| cpu > self.cpu as f64) || r.mib > self.ram as f64)
+    }
+}
+pub fn restorable(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.has_host()
+            && !(cfg!(windows)
+                && u.scheme() == "http"
+                && u.host_str().is_some_and(|host| host.starts_with("low.")))
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
+}
+
+#[cfg(windows)]
+pub fn playing(view: &wry::WebView) -> Option<bool> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+    use windows::core::{Interface, BOOL};
+    use wry::WebViewExtWindows;
+    let api = view.webview().cast::<ICoreWebView2_8>().ok()?;
+    let mut result = BOOL::default();
+    // SAFETY: the live WebView belongs to this UI thread and the output is writable.
+    unsafe { api.IsDocumentPlayingAudio(&mut result).ok()? }
+    Some(result.as_bool())
+}
+
+// Only report a category. Values and DOM contents never leave the page.
+pub const PROBE: &str = r#"(() => {
+  if(document.readyState!=='complete') return 1;
+  for(const el of document.querySelectorAll('audio,video')){
+    if((!el.paused&&!el.ended)||el.srcObject?.active) return 2;
+  }
+  for(const el of document.querySelectorAll('input,textarea,select,[contenteditable]')){
+    if(el.isContentEditable || el.matches('textarea') && el.value ||
+       el.matches('select') && [...el.options].some(o=>o.selected!==o.defaultSelected) ||
+       el.matches('input:not([type=hidden],[type=button],[type=submit],[type=reset])') &&
+       (el.matches('[type=checkbox],[type=radio]') ? el.checked||el.defaultChecked : el.value)) return 3;
+  }
+  return 0;
+})()"#;
 #[derive(Default, Clone, Copy)]
 struct Signals {
     active: Option<bool>,
@@ -71,6 +147,24 @@ pub fn preview() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_restore_web_addresses_without_credentials() {
+        for raw in [
+            "low://home",
+            "about:blank",
+            "data:text/plain,x",
+            "blob:https://example.org/a",
+            "file:///tmp/x",
+            "https://user:pass@example.org",
+            "javascript:void(0)",
+        ] {
+            assert!(!restorable(raw));
+        }
+        assert!(restorable("https://example.org/page?x=3#part"));
+        assert!(restorable("http://127.0.0.1:8080/"));
+        #[cfg(windows)]
+        assert!(!restorable("http://low.settings/"));
+    }
     #[test]
     fn only_known_idle_background_tabs_qualify() {
         for mask in 0..3u32.pow(7) {

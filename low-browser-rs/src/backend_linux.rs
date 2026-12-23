@@ -59,7 +59,7 @@ pub fn run(session: String) -> ! {
     let logical = size.to_logical::<f64>(scale);
 
     let proxy = event_loop.create_proxy();
-    let proxy_arc: Arc<dyn Fn(AppEvent)> = Arc::new(move |event| {
+    let proxy_arc: Arc<dyn Fn(AppEvent) + Send + Sync> = Arc::new(move |event| {
         let _ = proxy.send_event(event);
     });
 

@@ -270,6 +270,31 @@ mod tests {
         assert!(select(r, &current).is_err());
     }
     #[test]
+    #[ignore = "requires the local release ZIP produced by tools/package-windows.ps1"]
+    fn verify_local_release() {
+        let version = env!("CARGO_PKG_VERSION");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("v{version}"));
+        let bytes = fs::read(folder.join(ARCHIVE)).unwrap();
+        let mut r = release(&format!("v{version}"));
+        let checksum = fs::read_to_string(folder.join("SHA256SUMS.txt")).unwrap();
+        let (sha, name) = checksum.trim().split_once("  ").unwrap();
+        assert_eq!(name, ARCHIVE);
+        r.assets[0].digest = Some(format!("sha256:{sha}"));
+        r.assets[0].size = bytes.len() as u64;
+        let p = select(r, &Version::new(0, 0, 2)).unwrap().unwrap();
+        let data = executable(&p, &bytes).unwrap();
+        assert_eq!(
+            Sha256::digest(&data),
+            Sha256::digest(fs::read(folder.join("portable/low-browser.exe")).unwrap())
+        );
+        let mut broken = bytes;
+        broken[0] ^= 1;
+        assert!(executable(&p, &broken).is_err());
+    }
+
+    #[test]
     #[ignore = "requires live GitHub access, never installs"]
     fn verify_published_archive() {
         let info = download(LATEST, 1024 * 1024, 15).unwrap();

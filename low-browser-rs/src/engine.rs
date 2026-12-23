@@ -13,6 +13,9 @@ use crate::pages::{self, PageCtx};
 use crate::privacy::{page_init_script, Blocklist};
 use crate::resolve::{normalize_internal, resolve_input, Resolved, SearchEngine};
 use crate::store::{config_dir, Edge, Store, TabLayout};
+#[cfg(windows)]
+#[path = "adaptive.rs"]
+mod adaptive;
 
 const NAV: f64 = 52.;
 const STRIP: f64 = 44.;
@@ -21,7 +24,7 @@ const RAIL: f64 = 56.;
 /// Контекст, общий для всех webview.
 #[derive(Clone)]
 pub struct SpawnCtx {
-    pub proxy: Arc<dyn Fn(AppEvent)>,
+    pub proxy: Arc<dyn Fn(AppEvent) + Send + Sync>,
     pub store: Arc<Mutex<Store>>,
     pub blocklist: Arc<Blocklist>,
     pub blocked: Arc<AtomicU64>,
@@ -58,7 +61,43 @@ struct TabView {
     id: u64,
     url: String,
     title: String,
-    view: wry::WebView,
+    view: Option<wry::WebView>,
+    // A replacement WebView must never inherit callbacks queued by its predecessor.
+    instance: u64,
+    document: u64,
+    // Expected Started + Finished sequence for an explicit GET issued by LOW.
+    // A later in-page navigation may be a POST and is only eligible for suspension.
+    #[cfg(windows)]
+    reloadable_document: u64,
+    loading: bool,
+    downloads: usize,
+    pinned: bool,
+    #[cfg(windows)]
+    background: adaptive::Background,
+}
+
+impl TabView {
+    fn blocker(&self, active: u64) -> Option<&'static str> {
+        if self.view.is_none() {
+            Some("Выгружена")
+        } else if self.id == active {
+            Some("Активная")
+        } else if self.pinned {
+            Some("Защищена")
+        } else if self.loading {
+            Some("Загрузка страницы")
+        } else if self.downloads > 0 {
+            Some("Загрузка файла")
+        } else if !crate::energy::restorable(&self.url) {
+            Some("Служебная страница")
+        } else {
+            None
+        }
+    }
+
+    fn owns(&self, instance: u64) -> bool {
+        self.instance == instance && self.view.is_some()
+    }
 }
 
 pub struct Engine {
@@ -71,6 +110,15 @@ pub struct Engine {
     tabs: Vec<TabView>,
     active: u64,
     next_tab_id: u64,
+    panel: bool,
+    #[cfg(windows)]
+    governor: adaptive::Governor,
+    #[cfg(windows)]
+    epoch: u64,
+    probe_id: u64,
+    pending: Option<(u64, u64, u64, String)>,
+    #[cfg(windows)]
+    meter: Option<std::sync::mpsc::Sender<()>>,
     pub status: Option<String>,
     last_size: (f64, f64),
 }
@@ -140,6 +188,9 @@ pub fn build_tab_builder<'a>(
 ) -> wry::WebViewBuilder<'a> {
     let proxy = Arc::clone(&ctx.proxy);
     let title_proxy = Arc::clone(&ctx.proxy);
+    let page_proxy = Arc::clone(&ctx.proxy);
+    let start_proxy = Arc::clone(&ctx.proxy);
+    let end_proxy = Arc::clone(&ctx.proxy);
     let nav_blocklist = Arc::clone(&ctx.blocklist);
     let nav_blocked = Arc::clone(&ctx.blocked);
     let nav_store = Arc::clone(&ctx.store);
@@ -150,6 +201,8 @@ pub fn build_tab_builder<'a>(
     let protocol_tabs = Arc::clone(&ctx.tab_count);
     let protocol_blocklist_size = ctx.blocklist_size;
 
+    #[cfg(windows)]
+    let builder = builder.with_initialization_script(include_str!("../assets/activity.js"));
     let builder = builder
         .with_url(url)
         .with_bounds(bounds)
@@ -157,12 +210,25 @@ pub fn build_tab_builder<'a>(
         .with_autoplay(true) // YouTube и другие плееры: без принудительного пауза
         .with_clipboard(true)
         .with_initialization_script(page_init_script())
+        .with_on_page_load_handler(move |event, _| {
+            page_proxy(AppEvent::Page(
+                tab_id,
+                matches!(event, wry::PageLoadEvent::Started),
+            ));
+        })
+        .with_download_started_handler(move |_, _| {
+            start_proxy(AppEvent::Download(tab_id, true));
+            true
+        })
+        .with_download_completed_handler(move |_, _, _| {
+            end_proxy(AppEvent::Download(tab_id, false))
+        })
         .with_ipc_handler(move |req: http::Request<String>| {
             let event = if req.uri().to_string().trim_end_matches('/') == view_url("low://settings")
             {
                 AppEvent::Settings(tab_id, req.into_body())
             } else {
-                AppEvent::Ipc(req.into_body())
+                AppEvent::Ipc(tab_id, req.into_body())
             };
             (ipc_proxy)(event);
         })
@@ -188,7 +254,7 @@ pub fn build_tab_builder<'a>(
         })
         .with_new_window_req_handler(move |target, _features| {
             if target.starts_with("http://") || target.starts_with("https://") {
-                (proxy)(AppEvent::NewTab(target));
+                (proxy)(AppEvent::NewTab(tab_id, target));
             }
             wry::NewWindowResponse::Deny
         });
@@ -247,14 +313,22 @@ impl Engine {
     pub fn new(
         spawner: Box<dyn ChildSpawner>,
         session: String,
-        proxy: Arc<dyn Fn(AppEvent)>,
+        proxy: Arc<dyn Fn(AppEvent) + Send + Sync>,
     ) -> Self {
-        let store = Arc::new(Mutex::new(Store::load()));
+        Self::with_store(spawner, session, proxy, Store::load(), &config_dir())
+    }
+
+    fn with_store(
+        spawner: Box<dyn ChildSpawner>,
+        session: String,
+        proxy: Arc<dyn Fn(AppEvent) + Send + Sync>,
+        store: Store,
+        dir: &std::path::Path,
+    ) -> Self {
+        let store = Arc::new(Mutex::new(store));
         let blocked = Arc::new(AtomicU64::new(0));
-        let blocklist = Blocklist::with_user_file(
-            crate::assets::BLOCKLIST,
-            &config_dir().join("blocklist.txt"),
-        );
+        let blocklist =
+            Blocklist::with_user_file(crate::assets::BLOCKLIST, &dir.join("blocklist.txt"));
         let blocklist_size = blocklist.len();
         Engine {
             ctx: SpawnCtx {
@@ -275,6 +349,15 @@ impl Engine {
             tabs: Vec::new(),
             active: 0,
             next_tab_id: 1,
+            panel: false,
+            #[cfg(windows)]
+            governor: Default::default(),
+            #[cfg(windows)]
+            epoch: 0,
+            probe_id: 0,
+            pending: None,
+            #[cfg(windows)]
+            meter: None,
             status: None,
             last_size: (1280.0, 800.0),
         }
@@ -291,6 +374,8 @@ impl Engine {
         self.chrome = Some(chrome);
         let home = lock_store(&self.ctx.store).settings().homepage.clone();
         self.spawn_tab(&home, width, height)?;
+        #[cfg(windows)]
+        self.restart_meter();
         self.layout(width, height);
         self.sync_chrome();
         Ok(())
@@ -310,14 +395,25 @@ impl Engine {
         if self.expanded {
             self.clip_rail(&view, bounds);
         }
-        for tab in &self.tabs {
-            let _ = tab.view.set_visible(false);
+        if let Some(view) = self.active_view() {
+            let _ = view.set_visible(false);
         }
+        #[cfg(windows)]
+        self.mark_background();
         self.tabs.push(TabView {
             id,
             url: url.clone(),
             title: crate::pages::page_title(&url).unwrap_or_else(|| title_fallback(&url)),
-            view,
+            view: Some(view),
+            instance: id,
+            document: 0,
+            #[cfg(windows)]
+            reloadable_document: 2,
+            loading: true,
+            downloads: 0,
+            pinned: false,
+            #[cfg(windows)]
+            background: Default::default(),
         });
         self.active = id;
         self.ctx.tab_count.store(self.tabs.len(), Ordering::Relaxed);
@@ -335,6 +431,10 @@ impl Engine {
 
     fn active_tab(&self) -> Option<&TabView> {
         self.active_index().map(|i| &self.tabs[i])
+    }
+
+    fn active_view(&self) -> Option<&wry::WebView> {
+        self.active_tab()?.view.as_ref()
     }
 
     fn tab_layout(&self) -> TabLayout {
@@ -389,17 +489,20 @@ impl Engine {
 
     fn refresh_layout_controls(&self) {
         let layout = serde_json::to_string(&self.tab_layout()).unwrap();
-        for tab in self.tabs.iter().filter(|t| t.url == "low://settings") {
-            let _ = tab
-                .view
-                .evaluate_script(&format!("window.lowLayout?.({layout})"));
+        for view in self
+            .tabs
+            .iter()
+            .filter(|t| t.url == "low://settings")
+            .filter_map(|t| t.view.as_ref())
+        {
+            let _ = view.evaluate_script(&format!("window.lowLayout?.({layout})"));
         }
     }
 
     fn resize_active(&self) {
         let (w, h) = self.last_size;
-        if let Some(tab) = self.active_tab() {
-            self.position_view(&tab.view, self.page_bounds(w, h));
+        if let Some(view) = self.active_view() {
+            self.position_view(view, self.page_bounds(w, h));
         }
     }
 
@@ -416,37 +519,64 @@ impl Engine {
         }
         let bounds = self.page_bounds(width, height);
         for tab in &self.tabs {
-            let visible = tab.id == self.active;
+            let Some(view) = &tab.view else { continue };
+            let visible = tab.id == self.active && !self.panel;
             if visible {
-                self.position_view(&tab.view, bounds);
+                self.position_view(view, bounds);
             }
-            let _ = tab.view.set_visible(visible);
+            let _ = view.set_visible(visible);
         }
     }
 
-    fn switch_tab(&mut self, id: u64) {
-        if !self.tabs.iter().any(|t| t.id == id) {
-            return;
+    fn restore(&mut self, index: usize) -> bool {
+        if self.tabs[index].view.is_some() {
+            return true;
         }
         let (w, h) = self.last_size;
         let bounds = self.page_bounds(w, h);
-        for tab in &self.tabs {
-            let visible = tab.id == id;
-            let _ = tab.view.set_visible(visible);
-            if visible {
-                // Дёргаем границы после показа: на Windows дочерним webview
-                // иногда нужен толчок, чтобы не показывать старый кадр.
-                self.position_view(&tab.view, bounds);
-                // И двойной requestAnimationFrame через JS — второй уровень
-                // «переинвалидации» для WebView2.
-                let _ = tab
-                    .view
-                    .evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
-            }
+        let instance = self.next_tab_id;
+        self.next_tab_id += 1;
+        let tab = &mut self.tabs[index];
+        let Ok(view) = self
+            .spawner
+            .spawn_tab(&self.ctx, instance, &tab.url, bounds, false)
+        else {
+            self.set_status("Не удалось восстановить вкладку. Попробуйте ещё раз.".into());
+            return false;
+        };
+        tab.instance = instance;
+        #[cfg(windows)]
+        {
+            tab.reloadable_document = tab.document + 2;
+        }
+        tab.loading = true;
+        tab.view = Some(view);
+        true
+    }
+
+    fn switch_tab(&mut self, id: u64) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if !self.restore(index) {
+            self.sync_chrome();
+            return;
+        }
+        if let Some(view) = self.active_view().filter(|_| self.active != id) {
+            let _ = view.set_visible(false);
+        }
+        #[cfg(windows)]
+        {
+            self.mark_background();
+            self.tabs[index].wake();
         }
         self.active = id;
-        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
-            let _ = tab.view.focus();
+        if let Some(view) = self.active_view() {
+            let (w, h) = self.last_size;
+            let _ = view.set_visible(true);
+            self.position_view(view, self.page_bounds(w, h));
+            let _=view.evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
+            let _ = view.focus();
         }
         self.sync_chrome();
     }
@@ -455,15 +585,27 @@ impl Engine {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        // Create the successor before discarding the last visible page.
+        if self.active == id && self.tabs.len() > 1 {
+            let next = if index == self.tabs.len() - 1 {
+                index - 1
+            } else {
+                self.tabs.len() - 1
+            };
+            if !self.restore(next) {
+                self.sync_chrome();
+                return;
+            }
+            #[cfg(windows)]
+            self.tabs[next].wake();
+            self.active = self.tabs[next].id;
+        }
         self.tabs.remove(index);
         self.ctx.tab_count.store(self.tabs.len(), Ordering::Relaxed);
         let (w, h) = self.last_size;
         if self.tabs.is_empty() {
             let home = lock_store(&self.ctx.store).settings().homepage.clone();
             let _ = self.spawn_tab(&home, w, h);
-        } else if self.active == id {
-            let next = self.tabs.len().saturating_sub(1);
-            self.active = self.tabs[next].id;
         }
         self.layout(w, h);
         self.sync_chrome();
@@ -472,6 +614,30 @@ impl Engine {
     /// Главная точка входа для событий из бэкенда.
     pub fn handle_event(&mut self, event: AppEvent) -> CommandOutcome {
         match event {
+            #[cfg(windows)]
+            AppEvent::Meter(epoch, reading) => {
+                if epoch == self.epoch {
+                    self.on_sample(reading);
+                }
+                CommandOutcome::Done
+            }
+            #[cfg(windows)]
+            AppEvent::Checked(instance, token, result) => {
+                self.on_checked(instance, token, &result);
+                CommandOutcome::Done
+            }
+            #[cfg(windows)]
+            AppEvent::Suspended(instance, token, ok) => {
+                self.on_suspended(instance, token, ok);
+                CommandOutcome::Done
+            }
+            AppEvent::Activity(instance, probe_id, result) => {
+                if self.panel && self.probe_id == probe_id {
+                    self.finish_discard(instance, &result);
+                    self.sync_chrome();
+                }
+                CommandOutcome::Done
+            }
             #[cfg(all(windows, target_arch = "x86_64"))]
             AppEvent::Update(state) => {
                 if let Some(ref mut updater) = self.updater {
@@ -480,11 +646,53 @@ impl Engine {
                 self.sync_update();
                 CommandOutcome::Done
             }
-            AppEvent::Ipc(body) => self.handle_ipc(&body, false, false),
+            AppEvent::Page(instance, loading) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(instance)) {
+                    tab.loading = loading;
+                    #[cfg(windows)]
+                    if loading {
+                        tab.wake();
+                    }
+                    tab.document += 1;
+                    if !loading {
+                        if let Some(url) = tab
+                            .view
+                            .as_ref()
+                            .and_then(|v| v.url().ok())
+                            .filter(|u| crate::energy::restorable(u))
+                        {
+                            tab.url = url;
+                        }
+                    }
+                    self.sync_chrome();
+                }
+                CommandOutcome::Done
+            }
+            AppEvent::Download(instance, start) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(instance)) {
+                    #[cfg(windows)]
+                    if start {
+                        tab.wake();
+                    }
+                    tab.downloads = if start {
+                        tab.downloads + 1
+                    } else {
+                        tab.downloads.saturating_sub(1)
+                    };
+                    self.sync_chrome();
+                }
+                CommandOutcome::Done
+            }
+            AppEvent::Ipc(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
+                self.handle_ipc(&body, false, false)
+            }
             AppEvent::Chrome(body) => self.handle_ipc(&body, true, false),
-            AppEvent::Settings(id, body) => self.handle_ipc(&body, false, id == self.active),
+            AppEvent::Settings(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
+                self.handle_ipc(&body, false, true)
+            }
+            AppEvent::Settings(..) | AppEvent::Ipc(..) => CommandOutcome::Done,
             AppEvent::Title(id, title) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(id)) {
                     tab.title = if title.trim().is_empty() {
                         title_fallback(&tab.url)
                     } else {
@@ -497,7 +705,10 @@ impl Engine {
                 self.sync_chrome();
                 CommandOutcome::Done
             }
-            AppEvent::NewTab(url) => {
+            AppEvent::NewTab(instance, url) => {
+                if self.panel || !self.tabs.iter().any(|t| t.owns(instance)) {
+                    return CommandOutcome::Done;
+                }
                 let (w, h) = self.last_size;
                 let _ = self.spawn_tab(&url, w, h);
                 self.sync_chrome();
@@ -506,11 +717,160 @@ impl Engine {
         }
     }
 
+    fn energy_command(&mut self, msg: &Value) {
+        let action = msg["action"].as_str().unwrap_or_default();
+        if action == "open" && !self.panel {
+            self.panel = true;
+            if let Some(view) = self.active_view() {
+                let _ = view.set_visible(false);
+            }
+            #[cfg(windows)]
+            {
+                self.restart_meter();
+            }
+            return;
+        }
+        if !self.panel {
+            return;
+        }
+        #[cfg(windows)]
+        if action == "configure" {
+            if let Ok(budget) =
+                serde_json::from_value::<crate::energy::Budget>(msg["budget"].clone())
+            {
+                if budget.valid() {
+                    let saved = lock_store(&self.ctx.store).set_power(budget);
+                    for tab in &mut self.tabs {
+                        tab.wake();
+                    }
+                    self.restart_meter();
+                    self.set_status(
+                        if saved {
+                            "Настройки сохранены"
+                        } else {
+                            "Применено до закрытия. Не удалось записать настройки."
+                        }
+                        .into(),
+                    );
+                }
+            }
+            return;
+        }
+        let id = msg["id"].as_u64().unwrap_or_default();
+        if matches!(action, "close" | "restore") {
+            self.panel = false;
+            self.pending = None;
+            #[cfg(windows)]
+            {
+                self.restart_meter();
+            }
+            let (w, h) = self.last_size;
+            self.layout(w, h);
+            if action == "restore" {
+                self.switch_tab(id);
+            } else if let Some(view) = self.active_view() {
+                let _ = view.focus();
+            }
+            return;
+        }
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if action == "pin" {
+            #[cfg(windows)]
+            tab.wake();
+            tab.pinned = !tab.pinned;
+            self.pending = None;
+            return;
+        }
+        #[cfg(windows)]
+        if action == "discard" {
+            tab.wake();
+        }
+        let Some(view) = &tab.view else { return };
+        if action != "discard"
+            || msg["confirmed"] != true
+            || tab.blocker(self.active).is_some()
+            || msg["document"].as_u64() != Some(tab.document)
+        {
+            return;
+        }
+        if self.pending.is_some() {
+            self.set_status("Проверка уже идёт. Чтобы отменить её, закройте панель.".into());
+            return;
+        }
+        let Ok(url) = view.url() else { return };
+        if !crate::energy::restorable(&url) {
+            return;
+        }
+        if tab.url != url {
+            tab.url = url;
+            self.set_status("Адрес изменился. Проверьте вкладку ещё раз.".into());
+            return;
+        }
+        let instance = tab.instance;
+        self.probe_id += 1;
+        let probe_id = self.probe_id;
+        self.pending = Some((instance, tab.document, tab.id, url));
+        let proxy = self.ctx.proxy.clone();
+        if view
+            .evaluate_script_with_callback(crate::energy::PROBE, move |result| {
+                proxy(AppEvent::Activity(instance, probe_id, result))
+            })
+            .is_err()
+        {
+            self.pending = None;
+            self.set_status("Не удалось проверить страницу.".into());
+        } else {
+            self.set_status("Проверка страницы…".into());
+        }
+    }
+
+    fn finish_discard(&mut self, instance: u64, result: &str) {
+        let Some((expected, document, id, url)) = self.pending.take() else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let Some(view) = &tab.view else { return };
+        let reason = if instance != expected
+            || !tab.owns(instance)
+            || tab.document != document
+            || view.url().ok().as_ref() != Some(&url)
+            || tab.blocker(self.active).is_some()
+        {
+            Some("Состояние изменилось. Выгрузка отменена.")
+        } else {
+            match result.trim() {
+                "0" => None,
+                "1" => Some("Подождите окончания загрузки."),
+                "2" => Some("Защищено воспроизведение или звонок."),
+                "3" => Some("Защищена форма или редактор."),
+                _ => Some("Не удалось проверить страницу. Выгрузка отменена."),
+            }
+        };
+        #[cfg(windows)]
+        let reason = reason.or_else(|| {
+            (crate::energy::playing(view) == Some(true)).then_some("Вкладка воспроизводит звук.")
+        });
+        if let Some(reason) = reason {
+            self.set_status(reason.into());
+            return;
+        }
+        tab.url = url;
+        drop(tab.view.take());
+        self.set_status("Вкладка выгружена. Выберите её для повторной загрузки.".into());
+    }
+
     fn handle_ipc(&mut self, body: &str, chrome: bool, settings: bool) -> CommandOutcome {
         let Ok(message) = serde_json::from_str::<Value>(body) else {
             return CommandOutcome::Done;
         };
         let cmd = message.get("cmd").and_then(Value::as_str).unwrap_or("");
+        if self.panel && (!chrome || !matches!(cmd, "energy" | "window" | "chrome-ready")) {
+            return CommandOutcome::Done;
+        }
         let value = message
             .get("value")
             .and_then(Value::as_str)
@@ -557,9 +917,9 @@ impl Engine {
                 if expanded != self.expanded {
                     self.expanded = expanded;
                     #[cfg(windows)]
-                    if let Some(tab) = self.active_tab() {
+                    if let Some(view) = self.active_view() {
                         let (w, h) = self.last_size;
-                        self.clip_rail(&tab.view, self.page_bounds(w, h));
+                        self.clip_rail(view, self.page_bounds(w, h));
                     }
                     #[cfg(not(windows))]
                     self.resize_active();
@@ -567,11 +927,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             "open" => self.navigate_raw(&value),
-            "energy-preview" if chrome && crate::preview_enabled() => {
-                let (w, h) = self.last_size;
-                if self.spawn_tab("low://energy", w, h).is_err() {
-                    self.set_status("Не удалось открыть панель энергии".into());
-                }
+            "energy" if chrome => {
+                self.energy_command(&message);
                 self.sync_chrome();
                 CommandOutcome::Done
             }
@@ -597,20 +954,20 @@ impl Engine {
                 CommandOutcome::Done
             }
             "back" => {
-                if let Some(tab) = self.active_tab() {
-                    let _ = tab.view.go_back();
+                if let Some(view) = self.active_view() {
+                    let _ = view.go_back();
                 }
                 CommandOutcome::Done
             }
             "forward" => {
-                if let Some(tab) = self.active_tab() {
-                    let _ = tab.view.go_forward();
+                if let Some(view) = self.active_view() {
+                    let _ = view.go_forward();
                 }
                 CommandOutcome::Done
             }
             "reload" => {
-                if let Some(tab) = self.active_tab() {
-                    let _ = tab.view.reload();
+                if let Some(view) = self.active_view() {
+                    let _ = view.reload();
                 }
                 CommandOutcome::Done
             }
@@ -693,8 +1050,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             "clear-browsing-data" => {
-                if let Some(tab) = self.active_tab() {
-                    let _ = tab.view.clear_all_browsing_data();
+                if let Some(view) = self.active_view() {
+                    let _ = view.clear_all_browsing_data();
                 }
                 self.set_status("[ ok ] куки и кэш движка удалены".into());
                 CommandOutcome::Done
@@ -714,7 +1071,9 @@ impl Engine {
         if let Some(tab) = self.active_tab() {
             if tab.url.starts_with("low://") {
                 let url = tab.url.clone();
-                let _ = tab.view.load_url(&view_url(&url));
+                if let Some(view) = &tab.view {
+                    let _ = view.load_url(&view_url(&url));
+                }
             }
         }
         self.sync_chrome();
@@ -767,7 +1126,16 @@ impl Engine {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active) {
             tab.url = url.clone();
             tab.title = title;
-            let _ = tab.view.load_url(&view_url(&url));
+            if let Some(view) = &tab.view {
+                let result = view.load_url(&view_url(&url));
+                #[cfg(windows)]
+                {
+                    tab.reloadable_document = if result.is_ok() { tab.document + 2 } else { 0 };
+                }
+                if result.is_err() {
+                    self.set_status("Не удалось открыть страницу".into());
+                }
+            }
         }
         self.sync_chrome();
     }
@@ -833,11 +1201,20 @@ impl Engine {
             .tabs
             .iter()
             .map(|tab| {
+                #[cfg(windows)]
+                let paused = tab.background.paused;
+                #[cfg(not(windows))]
+                let paused = false;
                 json!({
+                    "paused":paused,
                     "id": tab.id,
                     "title": tab.title.strip_suffix(" — LOW-BROWSER").unwrap_or(&tab.title),
                     "url": tab.url,
                     "active": tab.id == self.active,
+                    "pinned":tab.pinned,
+                    "sleeping":tab.view.is_none(),
+                    "blocker":tab.blocker(self.active),
+                    "document":tab.document,
                 })
             })
             .collect();
@@ -859,11 +1236,14 @@ impl Engine {
                 "duckduckgo".into(),
             ),
         };
+        let power = lock_store(&self.ctx.store).settings().power;
         let state = json!({
+        "power":power,
         "layout": self.tab_layout(),
         "sizes": [NAV, STRIP, RAIL, self.tab_layout().sidebar_width],
         "frameless": crate::custom_frame(),
-        "preview": crate::preview_enabled(),
+        "panel":self.panel,
+        "meter":cfg!(windows),
         "tabs": tabs,
         "active": self.active,
         "url": url,
@@ -887,6 +1267,10 @@ pub fn title_fallback(url: &str) -> String {
     }
     crate::privacy::Blocklist::host_of(url).unwrap_or_else(|| url.to_string())
 }
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "energy_webview_test.rs"]
+mod energy_webview_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
