@@ -44,6 +44,9 @@ webview2-com = "0.39.1"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 self-replace = "1"
 
+[build-dependencies]
+winresource = "=0.1.34"
+
 [profile.release]
 # Минимальный размер и расход памяти: без сжатия отладочной информации,
 # с полным LTO и одним блоком кодогенерации.

@@ -91,6 +91,11 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: xvfb-run -a cargo test --locked native_linux_energy -- --ignored --test-threads=1 --nocapture
+      - name: Native Linux window icon
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 2
+        run: xvfb-run -a cargo test --locked native_linux_window_icon -- --ignored --test-threads=1
       - name: Native WebKitGTK profile storage isolation
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
@@ -158,11 +163,44 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $actual -ne "low-browser $version") { throw 'Binary version mismatch' }
           }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Release tag mismatch' }
+      - name: Verify Windows embedded and actual window icons
+        if: runner.os == 'Windows'
+        working-directory: low-browser-rs
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./tools/verify-windows-icon.ps1 -Binary ./target/release/low-browser.exe
       - name: Verify Windows ZIP and updater compatibility
         if: runner.os == 'Windows'
         working-directory: low-browser-rs
         shell: pwsh
         run: ./tools/package-windows.ps1
+      - name: Provision pinned Inno Setup compiler (research PR only)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./tools/installer/provision-inno-ci.ps1
+      - name: Build Windows Setup candidate (research PR only)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./tools/package-windows-setup.ps1 -Compiler $env:LOW_ISCC -Icon ./assets/low-browser.ico
+      - name: Native Windows Setup install/uninstall acceptance (research PR only)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          ./tools/installer/verify-windows-setup.ps1 -Setup ./target/setup-candidate/low-browser-setup-windows-x86_64.exe -Binary ./target/release/low-browser.exe -Version $version
+      - name: Upload Windows Setup candidate (research PR only)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        uses: actions/upload-artifact@v4
+        with:
+          name: low-browser-windows-setup-candidate
+          path: low-browser-rs/target/setup-candidate/
+          retention-days: 7
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
