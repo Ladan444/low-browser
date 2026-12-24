@@ -14,6 +14,46 @@ use std::{
 };
 use wry::WebViewExtUnix;
 
+// Read complete headers rather than treating one TCP read as one request.
+// A total deadline and size bound prevent an idle/fragmented connection from
+// blocking the fixture or its worker join indefinitely.
+fn read_headers(
+    mut read: impl FnMut(&mut [u8], Duration) -> std::io::Result<usize>,
+) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buffer = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        if remaining.is_zero() {
+            return None;
+        }
+        let n = read(&mut chunk, remaining).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+        if buffer.len() > 16 * 1024 {
+            return None;
+        }
+        if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            return String::from_utf8(buffer[..end].to_vec()).ok();
+        }
+    }
+}
+
+#[test]
+fn energy_fixture_waits_for_complete_fragmented_headers() {
+    let mut bytes = &b"GET /form HTTP/1.1\r\nHost: fixture\r\n\r\n"[..];
+    let headers = read_headers(|buf, _| bytes.read(&mut buf[..3])).unwrap();
+    assert!(headers.starts_with("GET /form HTTP/1.1\r\n"));
+    let mut incomplete = &b"GET /form HTTP/1.1\r\n"[..];
+    assert!(read_headers(|buf, _| incomplete.read(buf)).is_none());
+    let oversized = vec![b'x'; 16 * 1024 + 1];
+    let mut bytes = oversized.as_slice();
+    assert!(read_headers(|buf, _| bytes.read(buf)).is_none());
+}
+
 struct Fixture {
     root: String,
     stop: Arc<AtomicBool>,
@@ -30,11 +70,18 @@ impl Fixture {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                        let mut buf = [0; 4096];
-                        let n = stream.read(&mut buf).unwrap_or_default();
-                        let request = String::from_utf8_lossy(&buf[..n]);
+                        if stream
+                            .set_write_timeout(Some(Duration::from_secs(2)))
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        let Some(request) = read_headers(|buf, remaining| {
+                            stream.set_read_timeout(Some(remaining))?;
+                            stream.read(buf)
+                        }) else {
+                            continue;
+                        };
                         let path = request
                             .lines()
                             .next()
@@ -77,15 +124,25 @@ impl Drop for Fixture {
     }
 }
 fn tick(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>) {
-    while gtk::events_pending() {
+    // Continuous GTK/WebKit events or channel traffic must not starve the
+    // outer deadline checks. Leave queued events for the next tick.
+    for _ in 0..64 {
+        if !gtk::events_pending() {
+            break;
+        }
         gtk::main_iteration_do(false);
     }
-    for event in rx.try_iter() {
+    for event in rx.try_iter().take(128) {
         let _ = engine.handle_event(event);
     }
     std::thread::sleep(Duration::from_millis(5));
 }
-fn until(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, condition: impl Fn(&Engine) -> bool) {
+fn until(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    phase: &str,
+    condition: impl Fn(&Engine) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         tick(engine, rx);
@@ -94,7 +151,7 @@ fn until(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, condition: impl Fn(
         }
         assert!(
             Instant::now() < deadline,
-            "native Linux energy fixture timed out"
+            "native Linux energy fixture timed out: {phase}"
         );
     }
 }
@@ -102,13 +159,15 @@ fn tab(engine: &Engine, id: u64) -> &TabView {
     engine.tabs.iter().find(|t| t.id == id).unwrap()
 }
 fn spawn(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, url: String) -> u64 {
+    eprintln!("energy fixture: spawn {url}");
     let id = engine.spawn_tab(&url, 1000., 700.).unwrap();
-    until(engine, rx, |e| {
+    until(engine, rx, &url, |e| {
         let t = tab(e, id);
         !t.loading
             && t.url == url
             && t.view.as_ref().and_then(|v| v.url().ok()).as_deref() == Some(url.as_str())
     });
+    eprintln!("energy fixture: loaded tab {id}");
     id
 }
 fn permit(engine: &mut Engine, id: u64) {
@@ -139,7 +198,9 @@ fn synthetic_pressure() -> Reading {
 #[test]
 #[ignore = "native WebKitGTK desktop test; loopback synthetic fixture only"]
 fn native_linux_energy() {
+    eprintln!("energy fixture: GTK init");
     gtk::init().unwrap();
+    eprintln!("energy fixture: GTK initialized, constructing native engine");
     let fixture = Fixture::new();
     let root = tempfile::tempdir().unwrap();
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -155,10 +216,12 @@ fn native_linux_energy() {
     store.set_homepage(&fixture.url("/plain"));
     let mut engine =
         Engine::with_store(spawner, "energy fixture".into(), proxy, store, root.path());
+    eprintln!("energy fixture: start native engine");
     engine.start(1000., 700.).unwrap();
-    until(&mut engine, &rx, |e| {
+    until(&mut engine, &rx, "initial page load", |e| {
         e.active_tab().is_some_and(|t| !t.loading)
     });
+    eprintln!("energy fixture: initial page loaded");
     let plain = engine.active;
     let form = spawn(&mut engine, &rx, fixture.url("/form"));
     let frame = spawn(&mut engine, &rx, fixture.url("/frame"));
@@ -182,6 +245,7 @@ fn native_linux_energy() {
             let _ = design_tx.send(value);
         })
         .unwrap();
+    eprintln!("energy fixture: await designMode script");
     let design_deadline = Instant::now() + Duration::from_secs(5);
     loop {
         tick(&mut engine, &rx);
@@ -189,7 +253,10 @@ fn native_linux_energy() {
             assert_eq!(serde_json::from_str::<String>(&value).unwrap(), "on");
             break;
         }
-        assert!(Instant::now() < design_deadline);
+        assert!(
+            Instant::now() < design_deadline,
+            "designMode callback timed out"
+        );
     }
 
     let protected = spawn(&mut engine, &rx, fixture.url("/protected"));
@@ -204,11 +271,12 @@ fn native_linux_energy() {
         }),
         99,
     );
+    eprintln!("energy fixture: await live process measurement");
     let mut measured = None;
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         tick(&mut engine, &rx);
-        for event in meter_rx.try_iter() {
+        for event in meter_rx.try_iter().take(128) {
             if let AppEvent::LinuxMeter(99, Some(r)) = event {
                 if r.mib > 0. && r.count > 1 && r.cpu.is_some() {
                     measured = Some(r);
@@ -227,6 +295,7 @@ fn native_linux_energy() {
     );
     // Actual ordinary WebKit content cannot open the energy panel or change
     // the policy by forging a raw Wry IPC payload.
+    eprintln!("energy fixture: reject forged IPC");
     let forged =
         serde_json::to_string(&json!({"cmd":"energy","action":"open"}).to_string()).unwrap();
     engine
@@ -244,6 +313,7 @@ fn native_linux_energy() {
     );
     // Global mode + per-document permission; a protected or unapproved
     // document cannot be selected. Always keep the active tab alive.
+    eprintln!("energy fixture: permission and source guards");
     engine.handle_ipc(r#"{"cmd":"energy","action":"open"}"#, Source::Chrome);
     // Ordinary content, authenticated internal pages, and native shortcuts
     // must not acquire shell-only energy powers under the deny-by-default gate.
@@ -285,11 +355,13 @@ fn native_linux_energy() {
     );
     engine.handle_ipc(r#"{"cmd":"energy","action":"close"}"#, Source::Chrome);
     pause_meter(&mut engine);
+    eprintln!("energy fixture: hidden view dwell");
     // Allow hidden-view visibility notifications and the conservative dwell.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         tick(&mut engine, &rx);
     }
+    eprintln!("energy fixture: verify partial measurement and discard");
     // Incomplete data never grants automation.
     engine.linux_on_sample(Some(Reading {
         partial: true,
@@ -308,7 +380,9 @@ fn native_linux_energy() {
         });
     engine.linux_on_sample(Some(synthetic_pressure()));
     engine.linux_on_sample(Some(synthetic_pressure()));
-    until(&mut engine, &rx, |e| tab(e, plain).view.is_none());
+    until(&mut engine, &rx, "actual native view discard", |e| {
+        tab(e, plain).view.is_none()
+    });
     assert!(
         destroyed.load(Ordering::Relaxed),
         "native WebKit widget was not destroyed"
@@ -329,8 +403,9 @@ fn native_linux_energy() {
         assert!(tab(&engine, id).view.is_some());
     }
     // Reload only the opted-in plain tab; opt-in is cleared on new document.
+    eprintln!("energy fixture: restore discarded article");
     engine.switch_tab(plain);
-    until(&mut engine, &rx, |e| {
+    until(&mut engine, &rx, "native view restoration", |e| {
         tab(e, plain).view.is_some()
             && !tab(e, plain).loading
             && tab(e, plain)
@@ -347,6 +422,7 @@ fn native_linux_energy() {
     // Direct native isolated-world probes verify that form/frame/media/script/handler/designMode
     // documents are rejected, independently of pressure order and cooldown.
     for id in [form, frame, media, script, handler, design] {
+        eprintln!("energy fixture: native unsafe-document probe for tab {id}");
         let t = tab(&engine, id);
         assert!(t.view.is_some());
         // Use the exact native asynchronous callback shared by production
@@ -369,6 +445,8 @@ fn native_linux_energy() {
         );
         assert!(tab(&engine, id).view.is_some());
     }
+    eprintln!("energy fixture: native engine teardown");
     drop(engine);
     window.close();
+    eprintln!("energy fixture: native engine teardown complete");
 }

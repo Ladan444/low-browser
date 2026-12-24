@@ -1403,6 +1403,43 @@ impl Engine {
             self.sync_chrome();
             return;
         }
+        if action == "generate" {
+            if self.vault.is_none() || !self.vault_ready || msg["confirmed"] != true {
+                return;
+            }
+            let Some(request) = msg["request"]
+                .as_u64()
+                .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+            else {
+                return;
+            };
+            // Only borrow the zeroizing secret for serialization. Do not copy
+            // it into a JSON Value, state, status, storage or an ordinary page.
+            #[derive(serde::Serialize)]
+            struct Reply<'a> {
+                request: u64,
+                secret: Option<&'a str>,
+                error: Option<&'a str>,
+            }
+            let generated = serde_json::from_value::<crate::password_generator::Options>(
+                msg["options"].clone(),
+            )
+            .map_err(|_| crate::password_generator::Error::InvalidOptions)
+            .and_then(|options| crate::password_generator::generate(&options));
+            let (secret, error) = match &generated {
+                Ok(secret) => (Some(secret.as_str()), None),
+                Err(error) => (None, Some(error.message())),
+            };
+            self.vault_send(
+                "lowVaultGenerated",
+                &Reply {
+                    request,
+                    secret,
+                    error,
+                },
+            );
+            return;
+        }
         let Some(vault) = &mut self.vault else { return };
         let text = |key: &str| msg[key].as_str().unwrap_or_default();
         match action {
@@ -2191,7 +2228,7 @@ mod tests {
         );
         engine.vault_ready = true;
         for settings in [false, true] {
-            for action in ["open", "list", "add", "reveal", "delete"] {
+            for action in ["open", "list", "add", "reveal", "delete", "generate"] {
                 let body=serde_json::json!({"cmd":"vault","action":action,"origin":"https://fixture.invalid","username":"synthetic-user","password":"synthetic-secret","confirmed":true}).to_string();
                 let _ = engine.handle_ipc(
                     &body,

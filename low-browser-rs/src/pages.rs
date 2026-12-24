@@ -211,15 +211,15 @@ fn profile_controls() -> String {
     }
     format!(
         r#"<h2>ЛОКАЛЬНЫЕ ПРОФИЛИ</h2>
-      <p>Текущее окно: <b>{current}</b>. В каждом профиле собственные настройки, закладки и сессии сайтов. Профили открываются одновременно в отдельных окнах.</p>
+      <p>Текущий профиль: <b>{current}</b>. Настройки, закладки и сессии изолированы; профили открываются в отдельных окнах.</p>
       <div class="choices" aria-label="Локальные профили">{list}</div>
       <form class="rowline" onsubmit="event.preventDefault();send({{cmd:'create-profile',value:this.profile.value.trim()}})">
         <input name="profile" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{{0,31}}" placeholder="Например, work" aria-label="Имя нового профиля" autocomplete="off" spellcheck="false">
-        <button type="submit">[ СОЗДАТЬ ПРОФИЛЬ ]</button>
+        <button type="submit">Создать профиль</button>
       </form>
-      <p class="muted">1–32 строчных латинских букв, цифр, дефисов или подчёркиваний. Нет удалённой регистрации или синхронизации. Обновлятор Windows доступен в основном профиле; перед обновлением закройте остальные окна.</p>
-      <div class="choices"><button onclick="send({{cmd:'open-temporary-profile'}})">[ ВРЕМЕННОЕ ОКНО ]</button></div>
-      <p class="muted">Временное окно хранит настройки и закладки только в памяти, а данные сайтов — в отдельной временной папке. LOW попытается удалить её при закрытии и повторит очистку после сбоя. Это не гарантирует удаление всех следов на устройстве.</p>"#,
+      <p class="muted">1–32 строчных латинских букв, цифр, дефисов или подчёркиваний. Только локальные профили, без облачной синхронизации.</p>
+      <div class="choices"><button onclick="send({{cmd:'open-temporary-profile'}})">Открыть временное окно</button></div>
+      <p class="muted">Настройки и закладки временного окна остаются в памяти, данные сайтов — в отдельной папке. LOW удаляет её при закрытии или повторяет очистку после сбоя; отсутствие всех следов не гарантируется.</p>"#,
         current = escape(&current.label)
     )
 }
@@ -256,16 +256,11 @@ fn page_settings(ctx: &PageCtx) -> String {
         ));
     }
     // Only validated palette/ASCII fields are embedded, never raw image data or user HTML.
-    let appearance = format!(
-        r#"{}<script id="appearanceState" type="application/json">{}</script><script>{}</script>"#,
-        include_str!("../assets/appearance.html"),
-        serde_json::json!({
-            "theme": s.effective_theme().as_str(),
-            "palette": s.custom_palette.as_ref().filter(|p| p.valid()),
-            "ascii": s.ascii_art.as_ref().filter(|a| a.valid()).map(|a| &a.rows),
-        }),
-        include_str!("../assets/appearance.js"),
-    );
+    let appearance_state = serde_json::json!({
+        "theme": s.effective_theme().as_str(),
+        "palette": s.custom_palette.as_ref().filter(|p| p.valid()),
+        "ascii": s.ascii_art.as_ref().filter(|a| a.valid()).map(|a| &a.rows),
+    });
     let bookmark_import = format!(
         "{}<script>{}</script>",
         include_str!("../assets/bookmark-import.html"),
@@ -296,21 +291,14 @@ fn page_settings(ctx: &PageCtx) -> String {
     );
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
-    let content = format!(
-        "<h1>Настройки</h1>\n\
-         <p class=\"lead\">Настройки относятся к текущему локальному профилю на этом устройстве.</p>\n\
-         {profiles}\n\
-         <h2>ОФОРМЛЕНИЕ / DITHER NOIR</h2>\n\
-         <div class=\"choices\" aria-label=\"Тема браузера\">{themes}</div>\n\
-         <p class=\"muted\">Тема меняет только интерфейс LOW и внутренние страницы, не содержимое сайтов.</p>\n\
-         {appearance}\n\
-         <h2>ПАНЕЛЬ ВКЛАДОК</h2>
-         <div class=\"choices\" id=\"edges\"><button data-edge=\"top\">Сверху</button><button data-edge=\"bottom\">Снизу</button><button data-edge=\"left\">Слева</button><button data-edge=\"right\">Справа</button></div>
-         <label class=\"compact-option\"><input type=\"checkbox\" id=\"compact\"> Компактная боковая панель с раскрытием при наведении</label>
-         <label class=\"width-field\">Ширина горизонтальных вкладок <output id=\"tab-size\"></output>
-            <input id=\"tab-width\" type=\"range\" min=\"112\" max=\"340\" step=\"2\">
+    let tab_layout = format!(
+        r#"<h2>ПАНЕЛЬ ВКЛАДОК</h2>
+         <div class="choices" id="edges"><button data-edge="top">Сверху</button><button data-edge="bottom">Снизу</button><button data-edge="left">Слева</button><button data-edge="right">Справа</button></div>
+         <label class="compact-option"><input type="checkbox" id="compact"> Компактная боковая панель с раскрытием при наведении</label>
+         <label class="width-field">Ширина горизонтальных вкладок <output id="tab-size"></output>
+            <input id="tab-width" type="range" min="112" max="340" step="2">
          </label>
-         <p class=\"muted\">Тяните внутренний край боковой панели, чтобы изменить её ширину. Двойной щелчок вернёт исходный размер.</p>
+         <p class="muted">Тяните внутренний край боковой панели, чтобы изменить её ширину. Двойной щелчок вернёт исходный размер.</p>
          <script>
          const layout={layout}, box=document.getElementById('compact');
          const range=document.getElementById('tab-width'), size=document.getElementById('tab-size');
@@ -331,39 +319,96 @@ fn page_settings(ctx: &PageCtx) -> String {
          function saveLayout(){{renderLayout();send({{cmd:'tab-layout',value:layout}})}}
          box.onchange=()=>{{layout.compact=box.checked;saveLayout()}};
          renderLayout();
-         </script>
-         <h2>[ ПОИСК ПО УМОЛЧАНИЮ ]</h2>\n<div class=\"choices\">{engines}</div>\n\
-         <h2>[ ДОМАШНЯЯ СТРАНИЦА ]</h2>\n\
-         <form onsubmit=\"event.preventDefault(); send({{cmd:'set-homepage', value:this.home.value}}); return false;\" class=\"rowline\">\n  \
-           <input name=\"home\" type=\"text\" value=\"{home}\" spellcheck=\"false\" aria-label=\"Домашняя страница\">\n  \
-           <button type=\"submit\">[ СОХРАНИТЬ ]</button>\n</form>\n\
-         <p class=\"muted\">Например <b>low://home</b> или <b>https://example.com</b>.</p>\n\
-         <h2>[ БЛОКИРОВКА РЕКЛАМЫ ]</h2>\n\
-         <p>Диагностика: {list} доменов в активном словаре (встроенный и пользовательский). Пользовательский файл: <code>blocklist.txt</code> в каталоге данных. \
-         Рекламные блоки скрываются автоматически и до загрузки страницы (насколько это позволяет системный движок).</p>\n\
-         <div class=\"choices\"><button class=\"choice{active}\" onclick=\"send({{cmd:'set-block-ads', value:'{next}'}})\">БЛОКИРОВКА: {state}</button></div>\n\
-         {bookmark_import}\n\
-         {css_extension}\n\
-         {zapret_info}\n\
-         <h2>[ ДАННЫЕ ]</h2>\n\
-         <div class=\"choices\">\n  \
-           <button onclick=\"send({{cmd:'clear-history'}})\">ОЧИСТИТЬ ИСТОРИЮ</button>\n  \
-           <button class=\"danger\" onclick=\"send({{cmd:'clear-bookmarks'}})\">УДАЛИТЬ ВСЕ ЗАКЛАДКИ</button>\n  \
-           <button class=\"danger\" onclick=\"send({{cmd:'clear-browsing-data'}})\">ОЧИСТИТЬ КУКИ И КЭШ</button>\n\
-         </div>\n\
-         <p class=\"muted small\">файл состояния: state.json в папке текущего постоянного профиля (см. about)</p>",
-        profiles = profile_controls(),
-        bookmark_import = bookmark_import,
-        css_extension = css_extension,
-        zapret_info = zapret_info,
-        engines = engine_html,
-        themes = theme_html,
-        appearance = appearance,
-        home = escape(&s.homepage),
-        list = ctx.blocklist_size,
-        active = if s.block_ads { " active" } else { "" },
-        next = block_cmd,
-        state = block_label
+         </script>"#
+    );
+    let profiles = profile_controls();
+    let appearance = format!(
+        r#"<div class="settings-group"><h2>ТЕМА БРАУЗЕРА</h2>
+        <div class="choices" aria-label="Тема браузера">{theme_html}</div>
+        <p class="muted">Только интерфейс LOW и внутренние страницы, не сайты.</p></div>
+        <div class="settings-group">{tab_layout}</div>
+        <div class="settings-group">{}</div>"#,
+        include_str!("../assets/appearance.html"),
+    );
+    let home = format!(
+        r#"<div class="settings-group"><h2>АДРЕС НАЧАЛЬНОЙ СТРАНИЦЫ</h2>
+        <form onsubmit="event.preventDefault(); send({{cmd:'set-homepage', value:this.home.value}}); return false;" class="rowline">
+          <input name="home" type="text" value="{}" spellcheck="false" aria-label="Домашняя страница">
+          <button type="submit">Сохранить</button>
+        </form><p class="muted">Например <b>low://home</b> или <b>https://example.com</b>.</p></div>
+        <div class="settings-group"><h2>ПОИСК ПО УМОЛЧАНИЮ</h2><div class="choices">{engine_html}</div></div>
+        <div class="settings-group">{}</div>"#,
+        escape(&s.homepage),
+        include_str!("../assets/ascii-editor.html"),
+    );
+    let passwords = r#"<div class="settings-group"><h2>ЛОКАЛЬНЫЕ ПАРОЛИ</h2>
+      <p class="settings-hint"><strong>Откройте замок в верхней панели браузера.</strong> Там находятся сохранённые пароли текущего профиля, генератор, ручное добавление и CSV-импорт. Пароли хранятся через Windows Credential Manager или Linux Secret Service. Временный профиль или недоступное системное хранилище отключают эту функцию.</p>
+      </div><div class="settings-group"><h2>ДАННЫЕ ТЕКУЩЕГО ПРОФИЛЯ</h2>
+      <div class="choices"><button onclick="send({cmd:'clear-history'})">Очистить историю</button>
+      <button class="danger" onclick="send({cmd:'clear-bookmarks'})">Удалить все закладки</button>
+      <button class="danger" onclick="send({cmd:'clear-browsing-data'})">Очистить куки и кэш</button></div>
+      <p class="muted">Настройки и закладки постоянного профиля хранятся в state.json; данные сайтов находятся отдельно в системном движке.</p></div>"#;
+    let imports = format!(
+        r#"{bookmark_import}
+      <div class="settings-group"><h2>ИМПОРТ ПАРОЛЕЙ</h2><p class="settings-hint">Откройте замок в верхней панели и выберите CSV из Chrome/Firefox. Предпросмотр показывает только количество записей; сохранение после подтверждения. Исходный CSV содержит открытые пароли: удалите его самостоятельно после успешного импорта.</p>
+      <p class="muted">Облачная синхронизация, OAuth, история и cookie не импортируются.</p></div>"#
+    );
+    let privacy = format!(
+        r#"<div class="settings-group"><h2>БЛОКИРОВКА РЕКЛАМЫ</h2>
+      <p>Диагностика: {} доменов в активном словаре (встроенный и пользовательский). Пользовательский файл: <code>blocklist.txt</code> в каталоге данных.</p>
+      <p class="muted">Рекламные блоки скрываются автоматически в пределах возможностей системного движка.</p>
+      <div class="choices"><button class="choice{}" onclick="send({{cmd:'set-block-ads', value:'{block_cmd}'}})">Блокировка: {block_label}</button></div>
+      </div>"#,
+        ctx.blocklist_size,
+        if s.block_ads { " active" } else { "" }
+    );
+    let energy = r#"<div class="settings-group"><h2>LOW ADAPTIVE ENERGY POWER</h2>
+      <p class="settings-hint"><strong>Откройте ⚡ рядом со звездой в верхней панели.</strong> Там доступны режимы, измерения, защита вкладок и мягкие ресурсные цели.</p>
+      <p>Windows: Normal, Adaptive и Full Potato, мягкие бюджеты CPU/RAM. Linux: измерение дерева процессов CPU/RSS и выгрузка допустимых фоновых страниц при явном разрешении.</p>
+      <p class="muted">Это не жёсткие лимиты ОС. Защищённые, активные и неизвестные страницы не должны выгружаться автоматически.</p></div>"#;
+    let about = format!(
+        r#"<div class="settings-group"><h2>LOW-BROWSER v{}</h2>
+      <p>Windows x64: кнопка обновления в верхней панели основного профиля. Перед обновлением закройте остальные окна и сделайте резервную копию данных.</p>
+      <p class="muted">На других поддерживаемых платформах используйте официальный релиз. Архивы не имеют независимой цифровой подписи.</p>
+      <p><a href="low://about">О браузере</a> · <a href="low://help">Справка</a> · <a href="https://github.com/Ladan444/low-browser/releases/latest">Официальные релизы</a></p></div>"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    let sections = [
+        ("profiles", "Профили", profiles),
+        ("appearance", "Оформление", appearance),
+        ("home", "Домашняя страница / ASCII", home),
+        ("passwords", "Пароли и данные", passwords.into()),
+        ("import", "Импорт", imports),
+        ("privacy", "Приватность", privacy),
+        ("extensions", "Расширения", css_extension),
+        ("energy", "Энергия", energy.into()),
+        ("flowseal", "Flowseal", zapret_info),
+        ("about", "Обновления / О браузере", about),
+    ];
+    let mut nav = String::new();
+    let mut mobile = String::new();
+    let mut panels = String::new();
+    for (index, (id, label, content)) in sections.into_iter().enumerate() {
+        let first = index == 0;
+        let n = index + 1;
+        nav.push_str(&format!(
+            r#"<button type="button" class="{}" data-settings-target="{id}" aria-controls="settings-{id}"{}><span class="nav-number" aria-hidden="true">{n:02}</span><span>{label}</span></button>"#,
+            if first { "is-current" } else { "" },
+            if first { r#" aria-current="page""# } else { "" },
+        ));
+        mobile.push_str(&format!(r#"<option value="{id}">{label}</option>"#));
+        panels.push_str(&format!(r#"<section class="settings-panel" data-settings-panel="{id}" id="settings-{id}" aria-labelledby="settings-title-{id}"{}><h2 class="settings-title" id="settings-title-{id}">{label}</h2>{content}</section>"#, if first { "" } else { " hidden" }));
+    }
+    let content = format!(
+        r#"<header class="settings-head"><h1>Настройки</h1><p class="lead">Локально · текущий профиль</p></header>
+        <div class="settings-layout">
+          <nav id="settingsNav" class="settings-nav" aria-label="Разделы настроек"><p class="settings-nav-label">LOW / РАЗДЕЛЫ</p>{nav}</nav>
+          <div class="settings-mobile"><label for="settingsSection">Раздел настроек</label><select id="settingsSection">{mobile}</select></div>
+          <div class="settings-content">{panels}</div>
+        </div>
+        <script id="appearanceState" type="application/json">{appearance_state}</script><script>{}</script><script>{}</script>"#,
+        include_str!("../assets/appearance.js"),
+        include_str!("../assets/settings-nav.js"),
     );
     shell("Настройки", "settings", content, &ctx.settings)
 }

@@ -22,6 +22,7 @@ mod meter;
 mod model;
 mod native_shortcuts;
 mod pages;
+mod password_generator;
 mod password_import;
 mod privacy;
 #[cfg(all(test, any(windows, target_os = "linux")))]

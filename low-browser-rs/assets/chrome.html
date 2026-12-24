@@ -135,6 +135,17 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
 #vaultRows article div{display:flex;gap:8px;flex-wrap:wrap}
 #vaultReveal{overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--line);padding:10px;user-select:text}
 #vaultStatus{min-height:1em}
+#vaultGen{border:1px solid var(--line);padding:12px;margin:12px 0}
+#vaultGen h3{margin:0 0 8px}
+#vaultGen fieldset{border:1px solid var(--line);margin:8px 0;padding:8px;min-width:0}
+#vaultGenSets{display:flex;flex-wrap:wrap;gap:8px 16px}
+#vaultGenSets label{display:flex;align-items:center;margin:3px 0;gap:6px}
+#vaultGenSets input[type=checkbox]{accent-color:var(--accent)}
+#vaultGenActions{display:flex;flex-wrap:wrap;gap:8px}
+#vaultGenerated{display:block;overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--line);padding:10px;margin:8px 0;user-select:text}
+#vaultGenerated[hidden]{display:none}
+#vaultGenStatus{min-height:1em}
+#vaultGen button:disabled{opacity:.55}
 #vaultOpen[hidden],#vaultReveal[hidden]{display:none!important}
 
 #powerMeter[hidden],#budgets[hidden]{display:none}
@@ -228,6 +239,28 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     <label>Пароль <input name="password" type="password" required maxlength="1024" autocomplete="new-password"></label>
     <button type="submit">Сохранить</button>
   </form>
+  <section id="vaultGen" aria-labelledby="vaultGenTitle">
+    <h3 id="vaultGenTitle">Генератор паролей</h3>
+    <p>Пароль создаётся локально из системной случайности. Не сохраняется автоматически. Результат очищается через 30 секунд или при закрытии.</p>
+    <label>Длина (12–128) <input id="vaultGenLength" type="number" min="12" max="128" step="1" value="20"></label>
+    <fieldset><legend>Наборы символов</legend>
+      <div id="vaultGenSets">
+        <label><input id="vaultGenLower" type="checkbox" checked> a–z</label>
+        <label><input id="vaultGenUpper" type="checkbox" checked> A–Z</label>
+        <label><input id="vaultGenDigits" type="checkbox" checked> 0–9</label>
+        <label><input id="vaultGenSymbols" type="checkbox" checked> Символы</label>
+      </div>
+    </fieldset>
+    <output id="vaultGenerated" aria-label="Сгенерированный пароль" aria-live="off" hidden></output>
+    <div id="vaultGenActions">
+      <button id="vaultGenerate" type="button">Создать</button>
+      <button id="vaultGenCopy" type="button" disabled>Копировать</button>
+      <button id="vaultGenUse" type="button" disabled>В поле пароля</button>
+      <button id="vaultGenClear" type="button">Очистить</button>
+    </div>
+    <small>Копирование выполняется только по нажатию. Скопированный пароль остаётся в системном буфере обмена — очистите его самостоятельно.</small>
+    <p id="vaultGenStatus" role="status"></p>
+  </section>
   <section id="vaultImport">
     <h3>Импорт CSV Chrome / Firefox</h3>
     <p>Экспорт CSV содержит незашифрованные пароли. Не отправляйте его по сети и удалите исходный файл самостоятельно после успешного импорта. LOW не копирует файл; создаёт только записи в системном хранилище после подтверждения.</p>
@@ -263,10 +296,59 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
   const vaultReveal=document.getElementById('vaultReveal');
   let vaultTimer;
   function vaultSend(action, data={}) { send({cmd:'vault',action,...data}); }
+  const genLength=document.getElementById('vaultGenLength'), genOutput=document.getElementById('vaultGenerated');
+  const genStatus=document.getElementById('vaultGenStatus'), genCopy=document.getElementById('vaultGenCopy'), genUse=document.getElementById('vaultGenUse');
+  const genLower=document.getElementById('vaultGenLower'), genUpper=document.getElementById('vaultGenUpper');
+  const genDigits=document.getElementById('vaultGenDigits'), genSymbols=document.getElementById('vaultGenSymbols');
+  let genEpoch=0,genTimer,genPending=false,genFilled=false;
+  function clearGenerated() {
+    genEpoch++;genPending=false;clearTimeout(genTimer);
+    genOutput.textContent='';genOutput.hidden=true;
+    genCopy.disabled=true;genUse.disabled=true;genStatus.textContent='';
+    if(genFilled){vaultForm.elements.password.value='';genFilled=false;}
+  }
   function hideSecret() {
     clearTimeout(vaultTimer);vaultReveal.textContent='';vaultReveal.hidden=true;
     vaultForm.elements.password.value='';
+    clearGenerated();
   }
+  document.getElementById('vaultGenerate').onclick=e=>{
+    if(!e.isTrusted||!vault.open)return;
+    clearGenerated();
+    if(!genLength.reportValidity()||!Number.isInteger(genLength.valueAsNumber)||genLength.valueAsNumber<12||genLength.valueAsNumber>128){genStatus.textContent='Укажите длину от 12 до 128.';return;}
+    const options={length:genLength.valueAsNumber,lower:genLower.checked,upper:genUpper.checked,digits:genDigits.checked,symbols:genSymbols.checked};
+    if(!options.lower&&!options.upper&&!options.digits&&!options.symbols){genStatus.textContent='Выберите хотя бы один набор.';return;}
+    genPending=true;genStatus.textContent='Создание…';
+    vaultSend('generate',{request:genEpoch,options,confirmed:true});
+    genTimer=setTimeout(()=>{clearGenerated();genStatus.textContent='Результат очищен.';},30000);
+  };
+  window.lowVaultGenerated=data=>{
+    if(!vault.open||!genPending||!data||data.request!==genEpoch)return;
+    genPending=false;
+    if(data.error||typeof data.secret!=='string'||data.secret.length<12||data.secret.length>128){clearGenerated();genStatus.textContent=String(data.error||'Не удалось создать пароль.');return;}
+    genOutput.textContent=data.secret;genOutput.hidden=false;
+    genCopy.disabled=false;genUse.disabled=false;genStatus.textContent='Пароль создан. Сохранение не выполнялось.';
+  };
+  genCopy.onclick=async e=>{
+    if(!e.isTrusted||!vault.open||genOutput.hidden||!genOutput.textContent)return;
+    const request=genEpoch;
+    // Clipboard support depends on the privileged origin and system engine.
+    // No silent fallback or clipboard write outside an explicit trusted click.
+    try{
+      if(!navigator.clipboard||typeof navigator.clipboard.writeText!=='function')throw new Error('unavailable');
+      await navigator.clipboard.writeText(genOutput.textContent);
+      if(request===genEpoch)genStatus.textContent='Пароль скопирован. Очистите буфер обмена после использования.';
+    }catch(_){if(request===genEpoch)genStatus.textContent='Буфер обмена недоступен. Вы можете выделить пароль вручную.';}
+  };
+  genUse.onclick=e=>{
+    if(!e.isTrusted||!vault.open||genOutput.hidden||!genOutput.textContent)return;
+    vaultForm.elements.password.value=genOutput.textContent;genFilled=true;
+    genStatus.textContent='Пароль в поле. Для записи укажите сайт и нажмите «Сохранить».';
+  };
+  document.getElementById('vaultGenClear').onclick=e=>{if(e.isTrusted)clearGenerated();};
+  [genLength,genLower,genUpper,genDigits,genSymbols].forEach(input=>input.addEventListener('input',clearGenerated));
+  vaultForm.addEventListener('reset',clearGenerated);
+  window.addEventListener('pagehide',hideSecret);
   const csvFile=document.getElementById('vaultCsv'), csvPreview=document.getElementById('vaultCsvPreview');
   const csvStatus=document.getElementById('vaultCsvStatus'), csvConfirm=document.getElementById('vaultCsvConfirm');
   let csvGeneration=0,csvToken=null;

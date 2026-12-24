@@ -59,7 +59,7 @@ impl Drop for Fixture {
 
 fn tick(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, pump: &mut impl FnMut()) {
     pump();
-    for event in rx.try_iter() {
+    for event in rx.try_iter().take(128) {
         let _ = engine.handle_event(event);
     }
 }
@@ -173,6 +173,100 @@ fn assert_settings_ready(
     );
 }
 
+fn choose_settings_section(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    id: &str,
+) {
+    let id_json = serde_json::to_string(id).unwrap();
+    let snapshot = evaluate_active(
+        engine,
+        rx,
+        pump,
+        &format!(
+            r#"(() => {{
+      const id={id_json}, button=document.querySelector('[data-settings-target="'+id+'"]');
+      const mobile=document.getElementById('settingsSection');
+      if(getComputedStyle(mobile.parentElement).display==='none') button.click();
+      else {{ mobile.value=id; mobile.dispatchEvent(new Event('change',{{bubbles:true}})); }}
+      const visible=[...document.querySelectorAll('[data-settings-panel]')].filter(p=>!p.hidden&&getComputedStyle(p).display!=='none');
+      const current=[...document.querySelectorAll('[data-settings-target][aria-current="page"]')];
+      return {{visible:visible.map(p=>p.dataset.settingsPanel),current:current.map(p=>p.dataset.settingsTarget),selected:mobile.value,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1}};
+    }})()"#
+        ),
+    );
+    assert_eq!(
+        snapshot,
+        json!({"visible":[id],"current":[id],"selected":id,"overflow":false}),
+        "settings category {id}"
+    );
+}
+
+fn assert_settings_layout(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) {
+    const SECTIONS: [&str; 10] = [
+        "profiles",
+        "appearance",
+        "home",
+        "passwords",
+        "import",
+        "privacy",
+        "extensions",
+        "energy",
+        "flowseal",
+        "about",
+    ];
+    for width in [320., 390., 760., 1440.] {
+        engine.layout(width, 760.);
+        drain(engine, rx, pump);
+        let actual = evaluate_active(engine, rx, pump, "window.innerWidth")
+            .as_f64()
+            .unwrap();
+        assert!(
+            (actual - width).abs() <= 24.,
+            "requested settings viewport {width}, actual {actual}"
+        );
+        for id in SECTIONS {
+            choose_settings_section(engine, rx, pump, id);
+        }
+    }
+    engine.layout(1100., 760.);
+    drain(engine, rx, pump);
+    choose_settings_section(engine, rx, pump, "appearance");
+    let document = engine.active_tab().unwrap().document;
+    // Exercise the real persistent theme mutation, which reloads trusted
+    // internal pages. Navigation must stay on the selected category.
+    let clicked = evaluate_active(
+        engine,
+        rx,
+        pump,
+        r#"(() => {const button=[...document.querySelectorAll('#settings-appearance button')].find(b=>b.textContent==='Светлая');button.click();return true;})()"#,
+    );
+    assert_eq!(clicked, Value::Bool(true));
+    until(engine, rx, pump, "settings theme reload", |e| {
+        e.active_settings_document()
+            .is_some_and(|(_, doc)| doc > document)
+            && lock_store(&e.ctx.store).settings().effective_theme() == Theme::Light
+    });
+    assert_settings_ready(engine, rx, pump, "settings theme reload");
+    let restored = evaluate_active(
+        engine,
+        rx,
+        pump,
+        r#"({theme:document.documentElement.dataset.theme,active:document.querySelector('[data-settings-panel]:not([hidden])')?.dataset.settingsPanel})"#,
+    );
+    assert_eq!(
+        restored,
+        json!({"theme":"light","active":"appearance"}),
+        "section and theme survive reload"
+    );
+    choose_settings_section(engine, rx, pump, "import");
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     let fixture = Fixture::new();
     let path = root.join("state.json");
@@ -190,6 +284,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         e.active_settings_document().is_some()
     });
     assert_settings_ready(&mut engine, &rx, &mut pump, "initial settings");
+    assert_settings_layout(&mut engine, &rx, &mut pump);
     let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
         <DT><A HREF="https://fixture.invalid/existing">Overwriting is forbidden</A>
         <DT><A HREF="https://fixture.invalid/new">New &amp; useful</A>
@@ -263,6 +358,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         "New & useful"
     );
     // Real settings IPC, using injected synthetic metadata rather than any network call.
+    choose_settings_section(&mut engine, &rx, &mut pump, "flowseal");
     engine.zapret_check_fixture = Some(crate::zapret_info::fixture_release());
     // Reject unauthenticated raw messages even from a settings document.
     engine.active_view().unwrap().evaluate_script(r#"window.ipc.postMessage(JSON.stringify({cmd:'zapret-check',request:9,confirmed:true}))"#).unwrap();
@@ -410,6 +506,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
             .is_some_and(|(_, doc)| doc > home_document)
     });
     assert_settings_ready(&mut engine, &rx, &mut pump, "settings for CSS");
+    choose_settings_section(&mut engine, &rx, &mut pump, "extensions");
     let manifest=json!({"manifest_version":3,"name":"Native CSS fixture","version":"1.0","content_scripts":[{"matches":[format!("{}*",fixture.url)],"css":["fixture.css"]}]}).to_string();
     let css = "p{color:#090807!important;}";
     let enc_manifest = serde_json::to_string(&manifest).unwrap();
@@ -519,6 +616,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         },
     );
     assert_settings_ready(&mut engine, &rx, &mut pump, "settings for CSS removal");
+    choose_settings_section(&mut engine, &rx, &mut pump, "extensions");
     post(
         &engine,
         json!({"cmd":"css-extension-remove","confirmed":true}),
@@ -601,7 +699,10 @@ fn native_bookmark_import_ui() {
         window.show_all();
         let spawner = crate::backend_linux::test_spawner(fixed, root.path().join("native"));
         exercise(spawner, root.path(), || {
-            while gtk::events_pending() {
+            for _ in 0..64 {
+                if !gtk::events_pending() {
+                    break;
+                }
                 gtk::main_iteration_do(false);
             }
             std::thread::sleep(Duration::from_millis(5));
