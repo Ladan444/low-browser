@@ -79,6 +79,86 @@ fn pump_gtk_for_shutdown(duration: Duration) {
     }
 }
 
+/// Test-only redacted numeric/boolean diagnostics. Never log the File name,
+/// Blob URL, profile path, or audio bytes. WebView engines can asynchronously
+/// deliver visibility and media events when a child view becomes hidden.
+fn media_snapshot(
+    engine: &mut Engine,
+    id: u64,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) -> Value {
+    let (send, recv) = mpsc::channel();
+    let script = r#"JSON.stringify((()=>{const a=document.getElementById('playerAudio');return {visible:document.body.dataset.playerVisible??null,potato:document.body.dataset.playerPotato??null,documentHidden:document.hidden,paused:a?.paused??null,muted:a?.muted??null,volume:a?.volume??null,currentTime:a?.currentTime??null,duration:a?.duration??null,readyState:a?.readyState??null,seeking:a?.seeking??null,ended:a?.ended??null,localBlob:a?.src.startsWith('blob:')??false,errorCode:a?.error?.code??null}})())"#;
+    engine
+        .tabs
+        .iter()
+        .find(|t| t.id == id)
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .evaluate_script_with_callback(script, move |answer| {
+            let _ = send.send(answer);
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tick(engine, rx, pump);
+        if let Ok(value) = recv.try_recv() {
+            let response: Value =
+                serde_json::from_str(&value).expect("native media diagnostic JSON");
+            // Some bridges return the JSON.stringify result as a quoted JSON string.
+            return match response {
+                Value::String(raw) => serde_json::from_str(&raw).expect("native diagnostic object"),
+                object => object,
+            };
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native media diagnostic callback timed out"
+        );
+    }
+}
+
+/// The original continuation gate is NOT weakened: the native UI must report
+/// the expected visibility, still playing and muted. Allow bounded event
+/// delivery, and report actual state/clock if the native engine auto-pauses.
+fn wait_playing_policy(
+    engine: &mut Engine,
+    id: u64,
+    phase: &str,
+    visible: bool,
+    potato: bool,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let expected_visible = if visible { "true" } else { "false" };
+    let expected_potato = if potato { "true" } else { "false" };
+    let before = media_snapshot(engine, id, rx, pump);
+    eprintln!("silent WAV PCM: {phase} first native state {before}");
+    let mut state = before.clone();
+    loop {
+        if state["visible"].as_str() == Some(expected_visible)
+            && state["potato"].as_str() == Some(expected_potato)
+            && state["paused"] == false
+            && state["muted"] == true
+            && state["localBlob"] == true
+            && state["volume"].as_f64() == Some(0.0)
+            && state["ended"] == false
+        {
+            eprintln!("silent WAV PCM: {phase} continuation gate passed: {state}");
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("native muted playback continuation not established: {phase}; initial={before}, final={state}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        state = media_snapshot(engine, id, rx, pump);
+    }
+}
+
 /// Poll real native media state, not promises returned by the test callback.
 fn js_wait(
     engine: &mut Engine,
@@ -133,7 +213,7 @@ fn exercise_silent_codec(
     root: &std::path::Path,
     rx: &mpsc::Receiver<AppEvent>,
     pump: &mut impl FnMut(),
-) {
+) -> Result<(), String> {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -228,6 +308,10 @@ fn exercise_silent_codec(
     );
 
     // Open a second player tab in the disposable profile; its state is empty.
+    eprintln!(
+        "silent WAV PCM: state before background transition {}",
+        media_snapshot(engine, id, rx, pump)
+    );
     let second = engine.spawn_tab("low://player", 1100., 760.).unwrap();
     engine.sync_chrome();
     until(engine, rx, pump, "second empty player tab", |e| {
@@ -241,16 +325,40 @@ fn exercise_silent_codec(
         .unwrap()
         .blocker(engine.active)
         .is_some());
-    assert!(js_bool(engine,id,"background player not interrupted","document.body.dataset.playerVisible==='false'&&!document.getElementById('playerAudio').paused&&document.getElementById('playerAudio').muted",rx,pump));
+    wait_playing_policy(
+        engine,
+        id,
+        "background player not interrupted",
+        false,
+        false,
+        rx,
+        pump,
+    )?;
     // Native Full Potato may pause drawing, but cannot discard/pause this local source.
     engine.energy_command(&json!({"action":"open"}));
     engine.energy_command(&json!({"action":"configure","budget":{"mode":"potato","cpu":25,"ram":1024,"discard":true}}));
     engine.sync_chrome();
-    js_wait(engine,id,"Potato background playback policy","document.body.dataset.playerPotato==='true'&&!document.getElementById('playerAudio').paused",rx,pump);
+    wait_playing_policy(
+        engine,
+        id,
+        "Potato background playback policy",
+        false,
+        true,
+        rx,
+        pump,
+    )?;
     engine.energy_command(&json!({"action":"close"}));
     engine.close_tab(second);
     engine.switch_tab(id);
-    js_wait(engine,id,"same source restored with Full Potato","document.body.dataset.playerVisible==='true'&&document.body.dataset.playerPotato==='true'&&document.getElementById('playerAudio').src.startsWith('blob:')&&!document.getElementById('playerAudio').paused",rx,pump);
+    wait_playing_policy(
+        engine,
+        id,
+        "same source restored with Full Potato",
+        true,
+        true,
+        rx,
+        pump,
+    )?;
     eprintln!("silent WAV PCM: independent player tabs and native Full Potato preserved active muted media");
 
     // Stop/clear must revoke the real Blob and reset the production element.
@@ -350,6 +458,7 @@ fn exercise_silent_codec(
     engine.close_tab(id);
     assert!(!engine.tabs.iter().any(|t| t.id == id));
     eprintln!("PASS: actual native silent PCM WAV decode, muted clock, seek/pause/resume/stop/Blob clear, isolation, energy and active tab close. No OS picker or audible output proof.");
+    Ok(())
 }
 
 fn exercise(
@@ -357,7 +466,7 @@ fn exercise(
     root: &std::path::Path,
     silent_codec: bool,
     mut pump: impl FnMut(),
-) {
+) -> Result<(), String> {
     eprintln!("player fixture: construct disposable engine");
     let mut store = Store::load_path(root.join("state.json")).unwrap();
     store.set_homepage("low://player");
@@ -392,8 +501,30 @@ fn exercise(
     );
     let id = engine.active;
     assert!(js_bool(&mut engine,id,"initial metadata-only UI","document.getElementById('playerFile')?.type==='file' && document.getElementById('playerPlay').disabled && !document.getElementById('playerAudio').hasAttribute('src') && document.body.dataset.playerVisible==='true'",&rx,&mut pump));
-    if silent_codec {
-        exercise_silent_codec(&mut engine, id, root, &rx, &mut pump);
+    let codec_result = if silent_codec {
+        let result = exercise_silent_codec(&mut engine, id, root, &rx, &mut pump);
+        if let Err(failure) = &result {
+            eprintln!("silent WAV PCM: strict gate FAILED; explicit fixture cleanup before reporting failure: {failure}");
+            // Avoid unwinding through a live hidden GStreamer media pipeline.
+            // Never play or unmute on the failure path; close only our fixture.
+            if engine.panel {
+                engine.energy_command(&json!({"action":"close"}));
+            }
+            if engine.tabs.iter().any(|t| t.id == id) {
+                engine.switch_tab(id);
+                if let Some(view) = engine
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.view.as_ref())
+                {
+                    let _=view.evaluate_script("window.__lowSilentPlayerFixture?.stop();window.__lowSilentPlayerFixture?.clear()");
+                }
+                pump_for(&mut engine, &rx, &mut pump, Duration::from_millis(500));
+                engine.close_tab(id);
+            }
+        }
+        result
     } else {
         // Synthetic UI cannot invoke privileged commands; the player uses existing open-only policy.
         eprintln!("player fixture: privileged command rejection and background tab");
@@ -441,7 +572,8 @@ fn exercise(
         eprintln!("player fixture: close player tab");
         engine.close_tab(id);
         assert!(!engine.tabs.iter().any(|t| t.id == id));
-    }
+        Ok(())
+    };
     #[cfg(windows)]
     let exit = engine.browser_exit();
     #[cfg(target_os = "linux")]
@@ -469,6 +601,7 @@ fn exercise(
     }
     drop(rx);
     eprintln!("player fixture: exercise completed");
+    codec_result
 }
 #[test]
 #[ignore = "requires native WebView2/WebKitGTK; metadata-only fixture, no playback"]
@@ -513,9 +646,10 @@ fn run_native_player(silent_codec: bool) {
         std::fs::create_dir_all(root.path().join("native/sites")).unwrap();
         std::fs::create_dir_all(root.path().join("native/chrome")).unwrap();
         let spawner = crate::backend_winit::test_spawner(window, root.path().join("native"));
-        exercise(spawner, root.path(), silent_codec, || {
+        let result = exercise(spawner, root.path(), silent_codec, || {
             let _ = events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
         });
+        result.unwrap_or_else(|failure| panic!("{failure}"));
     }
     #[cfg(target_os = "linux")]
     {
@@ -528,7 +662,7 @@ fn run_native_player(silent_codec: bool) {
         window.add(&fixed);
         window.show_all();
         let spawner = crate::backend_linux::test_spawner(fixed, root.path().join("native"));
-        exercise(spawner, root.path(), silent_codec, || {
+        let result = exercise(spawner, root.path(), silent_codec, || {
             for _ in 0..64 {
                 if !gtk::events_pending() {
                     break;
@@ -547,5 +681,6 @@ fn run_native_player(silent_codec: bool) {
         root.close()
             .expect("native player temporary profile cleanup");
         eprintln!("player fixture: all explicit teardown complete");
+        result.unwrap_or_else(|failure| panic!("{failure}"));
     }
 }

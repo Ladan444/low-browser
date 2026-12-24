@@ -1,0 +1,15 @@
+<section id="home-note" class="home-note" aria-labelledby="home-note-title">
+  <h2 id="home-note-title">ЛОКАЛЬНАЯ ЗАМЕТКА</h2>
+  <p class="muted" id="home-note-hint">До 2048 байт, без сети. Сохраняется в открытом виде в текущем профиле, не для паролей. Во временном окне только до закрытия.</p>
+  <button id="home-note-open" type="button" disabled>Открыть сохранённую заметку</button>
+  <div id="home-note-editor" hidden>
+    <label for="home-note-text">Текст заметки</label>
+    <textarea id="home-note-text" rows="2" maxlength="2048" placeholder="Короткая заметка…" autocomplete="off" spellcheck="false" aria-describedby="home-note-hint" disabled></textarea>
+    <div class="choices home-note-actions">
+      <button id="home-note-save" type="button" disabled>Сохранить</button>
+      <button id="home-note-clear" type="button" disabled>Очистить сохранённую</button>
+      <span id="home-note-count" class="muted" aria-label="Размер заметки">0 / 2048 Б</span>
+    </div>
+  </div>
+  <p id="home-note-status" role="status">Ожидание локальной страницы.</p>
+</section>

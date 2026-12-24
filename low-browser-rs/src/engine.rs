@@ -72,6 +72,13 @@ struct PendingCssExtension {
     package: crate::css_extension::CssExtension,
 }
 
+struct HomeNoteBinding {
+    document: u64,
+    token: zeroize::Zeroizing<String>,
+    acknowledged: bool,
+    last_request: u64,
+}
+
 struct TabView {
     id: u64,
     url: String,
@@ -84,6 +91,8 @@ struct TabView {
     instance: u64,
     document: u64,
     home_motion: Option<(u64, bool)>,
+    home_note_binding: Option<HomeNoteBinding>,
+    home_note_blocked_document: Option<u64>,
     // Expected Started + Finished sequence for an explicit GET issued by LOW.
     // A later in-page navigation may be a POST and is only eligible for suspension.
     #[cfg(any(windows, target_os = "linux"))]
@@ -98,6 +107,31 @@ struct TabView {
 }
 
 impl TabView {
+    fn block_home_note_navigation(&mut self) {
+        self.home_note_binding = None;
+        self.home_note_blocked_document = Some(self.document);
+    }
+
+    fn exact_home_document(&self) -> bool {
+        if self.loading
+            || self.url != "low://home"
+            || self.home_note_blocked_document == Some(self.document)
+        {
+            return false;
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.reloadable_document > self.document {
+            return false;
+        }
+        self.view
+            .as_ref()
+            .and_then(|v| v.url().ok())
+            .is_some_and(|url| {
+                crate::ipc_policy::page_source(&url, cfg!(windows))
+                    == crate::ipc_policy::Source::Home
+            })
+    }
+
     fn blocker(&self, active: u64) -> Option<&'static str> {
         if self.view.is_none() {
             Some("Выгружена")
@@ -381,7 +415,7 @@ pub fn build_tab_builder<'a>(
                     tab_count: protocol_tabs.load(Ordering::Relaxed),
                     blocked: protocol_blocked.load(Ordering::Relaxed),
                     blocklist_size: protocol_blocklist_size,
-                    settings: store.settings().clone(),
+                    settings: store.settings().for_internal_render(),
                     bookmarks: store.bookmarks().to_vec(),
                     history: store.history().to_vec(),
                 };
@@ -574,6 +608,8 @@ impl Engine {
             instance: id,
             document: 0,
             home_motion: None,
+            home_note_binding: None,
+            home_note_blocked_document: None,
             #[cfg(any(windows, target_os = "linux"))]
             reloadable_document: 2,
             loading: true,
@@ -737,6 +773,8 @@ impl Engine {
         };
         tab.instance = instance;
         tab.home_motion = None;
+        tab.home_note_binding = None;
+        tab.home_note_blocked_document = None;
         #[cfg(any(windows, target_os = "linux"))]
         {
             tab.reloadable_document = tab.document + 2;
@@ -795,6 +833,7 @@ impl Engine {
     // The full snapshot remains authoritative on startup, restore and IPC recovery.
     fn sync_selection(&mut self, previous: u64, index: usize) -> bool {
         self.sync_home_motion();
+        self.sync_home_note();
         let Some(chrome) = &self.chrome else {
             return false;
         };
@@ -949,6 +988,8 @@ impl Engine {
                         tab.linux_reset();
                     }
                     tab.document += 1;
+                    tab.home_note_binding = None;
+                    tab.home_note_blocked_document = None;
                     if !loading {
                         if let Some(url) = tab
                             .view
@@ -1694,6 +1735,24 @@ impl Engine {
         if self.panel && (!chrome || !matches!(cmd, "energy" | "window" | "chrome-ready")) {
             return CommandOutcome::Done;
         }
+        if matches!(
+            cmd,
+            "home-note-ready"
+                | "home-note-bound"
+                | "home-note-load"
+                | "home-note-save"
+                | "home-note-clear"
+        ) {
+            if source == crate::ipc_policy::Source::Home {
+                self.home_note_command(&message);
+            }
+            // Never copy note contents into the generic navigation/status path.
+            if let Some(Value::String(value)) = message.get_mut("value") {
+                use zeroize::Zeroize;
+                value.zeroize();
+            }
+            return CommandOutcome::Done;
+        }
         if matches!(cmd, "zapret-check" | "zapret-verify") {
             if settings && !chrome {
                 self.zapret_command(cmd, &message);
@@ -1835,13 +1894,50 @@ impl Engine {
                 }
                 CommandOutcome::Done
             }
+            "set-home-note-enabled" if settings && self.active_settings_document().is_some() => {
+                let Some(enabled) = message["value"].as_bool() else {
+                    return CommandOutcome::Done;
+                };
+                let saved = lock_store(&self.ctx.store).set_home_note_enabled(enabled);
+                let current = lock_store(&self.ctx.store).settings().home_note.enabled();
+                let expected_settings = serde_json::to_string(&view_url("low://settings")).unwrap();
+                for tab in &mut self.tabs {
+                    let Some(view) = &tab.view else { continue };
+                    let source = view
+                        .url()
+                        .ok()
+                        .map(|u| crate::ipc_policy::page_source(&u, cfg!(windows)));
+                    if saved
+                        && tab.url == "low://home"
+                        && source == Some(crate::ipc_policy::Source::Home)
+                    {
+                        if view.load_url(&view_url("low://home")).is_ok() {
+                            tab.block_home_note_navigation();
+                        }
+                    } else if tab.url == "low://settings"
+                        && source == Some(crate::ipc_policy::Source::Settings)
+                    {
+                        let _ = view.evaluate_script(&format!("if(window.top===window&&(location.href==={expected_settings}||location.href==={expected_settings}+'/'))window.lowHomeNoteSetting?.({current})"));
+                    }
+                }
+                self.set_status(
+                    if saved {
+                        "[ ok ] виджет заметки сохранён"
+                    } else {
+                        "[ error ] виджет заметки не сохранён"
+                    }
+                    .into(),
+                );
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
             "set-home-clock" if settings && self.active_settings_document().is_some() => {
                 let Some(enabled) = message["value"].as_bool() else {
                     return CommandOutcome::Done;
                 };
                 let saved = lock_store(&self.ctx.store).set_home_clock(enabled);
                 let current = lock_store(&self.ctx.store).settings().home_clock;
-                for tab in &self.tabs {
+                for tab in &mut self.tabs {
                     let Some(view) = &tab.view else { continue };
                     let source = view
                         .url()
@@ -1859,7 +1955,9 @@ impl Engine {
                             "window.lowHomeClockPolicy?.(false,true);document.getElementById('home-clock')?.setAttribute('hidden','')"
                         };
                         let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/'){{{action}}}"));
-                        let _ = view.load_url(&view_url("low://home"));
+                        if view.load_url(&view_url("low://home")).is_ok() {
+                            tab.block_home_note_navigation();
+                        }
                     } else if tab.url == "low://settings"
                         && source == Some(crate::ipc_policy::Source::Settings)
                     {
@@ -1938,20 +2036,36 @@ impl Engine {
                 CommandOutcome::Done
             }
             "back" => {
-                if let Some(view) = self.active_view() {
-                    let _ = view.go_back();
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active) {
+                    if let Some(view) = &tab.view {
+                        let navigating =
+                            tab.home_note_binding.is_some() && view.can_go_back().unwrap_or(true);
+                        if view.go_back().is_ok() && navigating {
+                            tab.block_home_note_navigation();
+                        }
+                    }
                 }
                 CommandOutcome::Done
             }
             "forward" => {
-                if let Some(view) = self.active_view() {
-                    let _ = view.go_forward();
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active) {
+                    if let Some(view) = &tab.view {
+                        let navigating = tab.home_note_binding.is_some()
+                            && view.can_go_forward().unwrap_or(true);
+                        if view.go_forward().is_ok() && navigating {
+                            tab.block_home_note_navigation();
+                        }
+                    }
                 }
                 CommandOutcome::Done
             }
             "reload" => {
-                if let Some(view) = self.active_view() {
-                    let _ = view.reload();
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active) {
+                    if let Some(view) = &tab.view {
+                        if view.reload().is_ok() && tab.home_note_binding.is_some() {
+                            tab.block_home_note_navigation();
+                        }
+                    }
                 }
                 CommandOutcome::Done
             }
@@ -2109,10 +2223,12 @@ impl Engine {
     fn appearance_result(&mut self, saved: bool) {
         if saved {
             // Reload trusted internal pages only; external content is untouched.
-            for tab in &self.tabs {
+            for tab in &mut self.tabs {
                 if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                     if let Some(view) = &tab.view {
-                        let _ = view.load_url(&view_url(&tab.url));
+                        if view.load_url(&view_url(&tab.url)).is_ok() && tab.url == "low://home" {
+                            tab.block_home_note_navigation();
+                        }
                     }
                 }
             }
@@ -2124,11 +2240,13 @@ impl Engine {
     }
 
     fn reload_internal_if_active(&mut self) {
-        if let Some(tab) = self.active_tab() {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active) {
             if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                 let url = tab.url.clone();
                 if let Some(view) = &tab.view {
-                    let _ = view.load_url(&view_url(&url));
+                    if view.load_url(&view_url(&url)).is_ok() && url == "low://home" {
+                        tab.block_home_note_navigation();
+                    }
                 }
             }
         }
@@ -2184,6 +2302,9 @@ impl Engine {
             tab.title = title;
             if let Some(view) = &tab.view {
                 let result = view.load_url(&view_url(&url));
+                if result.is_ok() {
+                    tab.block_home_note_navigation();
+                }
                 #[cfg(any(windows, target_os = "linux"))]
                 {
                     tab.reloadable_document = if result.is_ok() { tab.document + 2 } else { 0 };
@@ -2323,6 +2444,164 @@ impl Engine {
         }
     }
 
+    fn sync_home_note(&mut self) {
+        let permit = lock_store(&self.ctx.store).settings().home_note.enabled()
+            && !self.panel
+            && self.vault.is_none();
+        let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+        for tab in &mut self.tabs {
+            if !permit || tab.id != self.active || !tab.exact_home_document() {
+                tab.home_note_binding = None;
+                continue;
+            }
+            if tab
+                .home_note_binding
+                .as_ref()
+                .is_none_or(|b| b.document != tab.document)
+            {
+                let mut bytes = [0u8; 16];
+                if getrandom::fill(&mut bytes).is_err() {
+                    continue;
+                }
+                let token = bytes
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                tab.home_note_binding = Some(HomeNoteBinding {
+                    document: tab.document,
+                    token: zeroize::Zeroizing::new(token),
+                    acknowledged: false,
+                    last_request: 0,
+                });
+            }
+            let binding = tab.home_note_binding.as_ref().unwrap();
+            if binding.acknowledged {
+                continue;
+            }
+            let payload = json!({"instance":tab.instance,"document":binding.document,"token":binding.token.as_str()});
+            // Only metadata is sent during the handshake. Saved note content
+            // requires a separate explicit trusted Home load action.
+            let script = format!("if(window.top===window&&(location.href==={expected}||location.href==={expected}+'/')&&document.readyState==='complete')window.lowHomeNoteBind?.({payload})");
+            if let Some(view) = &tab.view {
+                let _ = view.evaluate_script(&script);
+            }
+        }
+    }
+
+    fn home_note_command(&mut self, msg: &Value) {
+        if self.panel
+            || self.vault.is_some()
+            || !lock_store(&self.ctx.store).settings().home_note.enabled()
+        {
+            return;
+        }
+        let cmd = msg["cmd"].as_str().unwrap_or("");
+        if cmd == "home-note-ready" {
+            // A completed JS renderer can ask for metadata again, never text.
+            self.sync_home_note();
+            return;
+        }
+        let active = self.active;
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id == active && tab.exact_home_document())
+        else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        let Some(binding) = tab.home_note_binding.as_mut() else {
+            return;
+        };
+        if msg["instance"].as_u64() != Some(tab.instance)
+            || msg["document"].as_u64() != Some(tab.document)
+            || binding.document != tab.document
+            || msg["token"].as_str() != Some(binding.token.as_str())
+        {
+            return;
+        }
+        if cmd == "home-note-bound" {
+            binding.acknowledged = true;
+            return;
+        }
+        if !binding.acknowledged || msg["confirmed"] != true {
+            return;
+        }
+        let Some(request) = msg["request"]
+            .as_u64()
+            .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+        else {
+            return;
+        };
+        if request <= binding.last_request {
+            return;
+        }
+        binding.last_request = request;
+        #[derive(serde::Serialize)]
+        struct Reply<'a> {
+            request: u64,
+            token: &'a str,
+            ok: bool,
+            revision: Option<u64>,
+            text: Option<&'a str>,
+            error: Option<&'static str>,
+        }
+        let mut store = lock_store(&self.ctx.store);
+        let reply = match cmd {
+            "home-note-load" => Reply {
+                request,
+                token: binding.token.as_str(),
+                ok: true,
+                revision: Some(store.settings().home_note.revision()),
+                text: Some(store.settings().home_note.text()),
+                error: None,
+            },
+            "home-note-save" | "home-note-clear" => {
+                let revision = msg["revision"].as_u64();
+                let value = if cmd == "home-note-clear" {
+                    Some("")
+                } else {
+                    msg["value"].as_str()
+                };
+                let result = revision
+                    .zip(value)
+                    .ok_or("Недопустимый запрос заметки.")
+                    .and_then(|(revision, value)| store.save_home_note(revision, value));
+                match result {
+                    Ok(revision) => Reply {
+                        request,
+                        token: binding.token.as_str(),
+                        ok: true,
+                        revision: Some(revision),
+                        text: None,
+                        error: None,
+                    },
+                    Err(error) => Reply {
+                        request,
+                        token: binding.token.as_str(),
+                        ok: false,
+                        revision: None,
+                        text: None,
+                        error: Some(error),
+                    },
+                }
+            }
+            _ => return,
+        };
+        // Borrow saved text only for this exact active document, not a Value
+        // clone, generic protocol response, chrome snapshot, or log.
+        let Ok(payload) = serde_json::to_string(&reply) else {
+            return;
+        };
+        let payload = zeroize::Zeroizing::new(payload);
+        let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+        let script=zeroize::Zeroizing::new(format!("if(window.top===window&&(location.href==={expected}||location.href==={expected}+'/'))window.lowHomeNoteReply?.({})",payload.as_str()));
+        drop(store);
+        if let Some(view) = &tab.view {
+            let _ = view.evaluate_script(&script);
+        }
+    }
+
     fn sync_home_motion(&mut self) {
         let (has_animation, permitted) = {
             let store = lock_store(&self.ctx.store);
@@ -2376,6 +2655,7 @@ impl Engine {
         self.sync_home_clock();
         self.sync_player_state();
         self.sync_home_motion();
+        self.sync_home_note();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -2476,6 +2756,10 @@ mod vault_webview_test;
 #[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
 #[path = "player_webview_test.rs"]
 mod player_webview_test;
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[path = "home_note_webview_test.rs"]
+mod home_note_webview_test;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "linux_energy_webview_test.rs"]

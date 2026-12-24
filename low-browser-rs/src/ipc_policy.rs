@@ -70,7 +70,16 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "forward"
                 | "home"
         ),
-        Source::Home | Source::Internal => cmd == "open",
+        Source::Home => matches!(
+            cmd,
+            "open"
+                | "home-note-ready"
+                | "home-note-bound"
+                | "home-note-load"
+                | "home-note-save"
+                | "home-note-clear"
+        ),
+        Source::Internal => cmd == "open",
         Source::Bookmarks => matches!(cmd, "open" | "bookmark-remove"),
         Source::History => matches!(cmd, "open" | "clear-history"),
         Source::Settings => matches!(
@@ -80,6 +89,7 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "set-theme"
                 | "set-bookmark-bar"
                 | "set-home-clock"
+                | "set-home-note-enabled"
                 | "set-custom-theme"
                 | "reset-custom-theme"
                 | "set-ascii-art"
@@ -227,6 +237,39 @@ impl Shortcut {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn home_note_commands_are_exact_home_or_settings_only() {
+        for cmd in [
+            "home-note-ready",
+            "home-note-bound",
+            "home-note-load",
+            "home-note-save",
+            "home-note-clear",
+        ] {
+            assert!(super::allow(super::Source::Home, cmd));
+            for source in [
+                super::Source::Untrusted,
+                super::Source::Chrome,
+                super::Source::Settings,
+                super::Source::Shortcut,
+                super::Source::Bookmarks,
+                super::Source::History,
+                super::Source::Internal,
+            ] {
+                assert!(!super::allow(source, cmd));
+            }
+        }
+        assert!(super::allow(
+            super::Source::Settings,
+            "set-home-note-enabled"
+        ));
+        assert!(!super::allow(super::Source::Home, "set-home-note-enabled"));
+        assert!(!super::allow(
+            super::Source::Untrusted,
+            "set-home-note-enabled"
+        ));
+    }
+
     #[test]
     fn home_media_changes_are_settings_only() {
         for cmd in [

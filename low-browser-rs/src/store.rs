@@ -77,6 +77,40 @@ fn read_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error>
     Ok(serde_json::from_value::<Theme>(value).unwrap_or_default())
 }
 
+pub const MAX_HOME_NOTE_BYTES: usize = 2048;
+const MAX_HOME_NOTE_REVISION: u64 = 9_007_199_254_740_991;
+
+/// Local plain text, not credential storage. No Debug implementation.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HomeNote {
+    enabled: bool,
+    text: String,
+    revision: u64,
+}
+
+impl HomeNote {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn valid_text(text: &str) -> bool {
+        text.len() <= MAX_HOME_NOTE_BYTES
+            && text
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+    }
+    fn valid(&self) -> bool {
+        Self::valid_text(&self.text) && self.revision <= MAX_HOME_NOTE_REVISION
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
     /// duckduckgo | google | brave
@@ -91,6 +125,8 @@ pub struct Settings {
     pub bookmark_bar: bool,
     #[serde(default, deserialize_with = "read_optional_bool")]
     pub home_clock: bool,
+    #[serde(default, deserialize_with = "read_home_note")]
+    pub home_note: HomeNote,
     #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
     #[serde(default, deserialize_with = "read_palette")]
@@ -111,6 +147,14 @@ fn read_optional_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D:
     Ok(serde_json::Value::deserialize(d)?
         .as_bool()
         .unwrap_or(false))
+}
+
+fn read_home_note<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HomeNote, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<HomeNote>(value)
+        .ok()
+        .filter(HomeNote::valid)
+        .unwrap_or_default())
 }
 
 fn read_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Palette>, D::Error> {
@@ -154,6 +198,30 @@ fn read_css_extension<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Settings {
+    /// Protocol pages need the widget switch, never note text or its revision.
+    /// Keep the private text out of the protocol renderer's context entirely.
+    pub(crate) fn for_internal_render(&self) -> Self {
+        Self {
+            search: self.search.clone(),
+            homepage: self.homepage.clone(),
+            block_ads: self.block_ads,
+            layout: self.layout.clone(),
+            bookmark_bar: self.bookmark_bar,
+            home_clock: self.home_clock,
+            home_note: HomeNote {
+                enabled: self.home_note.enabled,
+                ..HomeNote::default()
+            },
+            theme: self.theme,
+            custom_palette: self.custom_palette.clone(),
+            ascii_art: self.ascii_art.clone(),
+            home_backdrop: self.home_backdrop.clone(),
+            home_animation: self.home_animation.clone(),
+            css_extension: self.css_extension.clone(),
+            power: self.power,
+        }
+    }
+
     pub fn effective_theme(&self) -> Theme {
         if self.theme == Theme::Custom && self.custom_palette.as_ref().is_none_or(|p| !p.valid()) {
             Theme::Dark
@@ -189,6 +257,7 @@ impl Default for Settings {
             layout: TabLayout::default(),
             bookmark_bar: false,
             home_clock: false,
+            home_note: HomeNote::default(),
             theme: Theme::default(),
             custom_palette: None,
             ascii_art: None,
@@ -376,6 +445,49 @@ impl Store {
         } else {
             self.disk.settings.ascii_art = old;
             false
+        }
+    }
+
+    pub fn set_home_note_enabled(&mut self, enabled: bool) -> bool {
+        let old = self.disk.settings.home_note.enabled;
+        self.disk.settings.home_note.enabled = enabled;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_note.enabled = old;
+            false
+        }
+    }
+
+    /// Optimistic revision prevents stale drafts in other local Home tabs
+    /// from silently overwriting the user's latest note. Temporary Store has
+    /// no disk path: its existing snapshot operation stays memory-only.
+    pub fn save_home_note(&mut self, revision: u64, text: &str) -> Result<u64, &'static str> {
+        let note = &mut self.disk.settings.home_note;
+        if !note.enabled {
+            return Err("Виджет заметки выключен.");
+        }
+        if !HomeNote::valid_text(text) {
+            return Err(
+                "Заметка превышает 2048 байт или содержит недопустимые управляющие символы.",
+            );
+        }
+        if revision != note.revision {
+            return Err("Заметка изменилась в другой вкладке. Скопируйте черновик и откройте сохранённую заметку заново.");
+        }
+        let next = note
+            .revision
+            .checked_add(1)
+            .filter(|v| *v <= MAX_HOME_NOTE_REVISION)
+            .ok_or("Не удалось обновить версию заметки.")?;
+        let old = std::mem::replace(&mut note.text, text.to_owned());
+        note.revision = next;
+        if self.write_snapshot().is_ok() {
+            Ok(next)
+        } else {
+            self.disk.settings.home_note.text = old;
+            self.disk.settings.home_note.revision = revision;
+            Err("Не удалось сохранить локальную заметку.")
         }
     }
 
@@ -904,6 +1016,62 @@ mod tests {
         assert!(disk.settings.custom_palette.is_none());
         assert!(disk.settings.ascii_art.is_none());
         assert_eq!(disk.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn home_note_bound_plain_text_persists_per_profile_and_revision() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let path = a.path().join(FILE_NAME);
+        let mut first = Store::load_path(path.clone()).unwrap();
+        assert!(!first.settings().home_note.enabled());
+        assert!(first.settings().home_note.text().is_empty());
+        assert!(first.save_home_note(0, "synthetic note").is_err());
+        assert!(first.set_home_note_enabled(true));
+        let text = "\nSynthetic <script>alert('fixture')</script>\nПример";
+        assert_eq!(first.save_home_note(0, text).unwrap(), 1);
+        assert!(first.save_home_note(0, "stale fixture").is_err());
+        assert!(first
+            .save_home_note(1, &"a".repeat(MAX_HOME_NOTE_BYTES + 1))
+            .is_err());
+        assert!(first.save_home_note(1, "bad\0control").is_err());
+        assert!(first.save_home_note(1, &"я".repeat(1025)).is_err());
+        let public = first.settings().for_internal_render();
+        assert!(public.home_note.enabled());
+        assert!(public.home_note.text().is_empty());
+        assert_eq!(public.home_note.revision(), 0);
+        let mut reopened = Store::load_path(path.clone()).unwrap();
+        assert!(reopened.settings().home_note.text() == text);
+        assert_eq!(reopened.settings().home_note.revision(), 1);
+        let other = Store::load_path(b.path().join(FILE_NAME)).unwrap();
+        assert!(!other.settings().home_note.enabled());
+        assert!(other.settings().home_note.text().is_empty());
+        assert!(reopened.set_home_note_enabled(false));
+        assert!(reopened.save_home_note(1, "").is_err());
+        assert!(reopened.settings().home_note.text() == text);
+        assert!(reopened.set_home_note_enabled(true));
+        assert_eq!(reopened.save_home_note(1, "").unwrap(), 2);
+        let cleared = Store::load_path(path).unwrap();
+        assert!(cleared.settings().home_note.text().is_empty());
+        assert_eq!(cleared.settings().home_note.revision(), 2);
+
+        // Temporary Store uses path=None; nothing is written even when enabled.
+        let mut temporary = Store::in_memory();
+        assert!(temporary.set_home_note_enabled(true));
+        assert!(temporary.save_home_note(0, "temporary synthetic").is_ok());
+        assert!(temporary.path.is_none());
+        assert!(Store::in_memory().settings().home_note.text().is_empty());
+    }
+
+    #[test]
+    fn malformed_home_note_is_ignored_without_losing_other_preferences() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["search"] = "brave".into();
+        value["home_note"] = serde_json::json!({"enabled":true,"text":"a".repeat(MAX_HOME_NOTE_BYTES+1),"revision":0});
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.search, "brave");
+        assert!(!settings.home_note.enabled());
+        assert!(settings.home_note.text().is_empty());
     }
 
     #[test]

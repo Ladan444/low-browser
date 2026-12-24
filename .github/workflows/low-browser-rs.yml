@@ -43,7 +43,7 @@ jobs:
           node-version: '22'
       - name: Validate local personalization
         working-directory: low-browser-rs
-        run: node --test tools/appearance.test.cjs tools/home-personalization.test.cjs tools/player.test.cjs tools/home-clock.test.cjs tools/home-animation.test.cjs tools/settings-easter-trigger.test.cjs
+        run: node --test tools/appearance.test.cjs tools/home-personalization.test.cjs tools/player.test.cjs tools/home-clock.test.cjs tools/home-animation.test.cjs tools/settings-easter-trigger.test.cjs tools/home-note.test.cjs
       - name: Test workspace
         id: workspace
         working-directory: low-browser-rs
@@ -106,6 +106,16 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 5
         run: cargo test --locked native_player_silent_codec -- --ignored --test-threads=1 --nocapture
+      - name: Native WebKitGTK home note authority
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked native_home_note_authority -- --ignored --test-threads=1 --nocapture
+      - name: Native WebView2 home note authority
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: cargo test --locked native_home_note_authority -- --ignored --test-threads=1 --nocapture
       - name: Native Linux adaptive energy
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs

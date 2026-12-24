@@ -82,6 +82,17 @@ input[type=checkbox], input[type=range] { accent-color:var(--accent); }
 @supports (font-size:1cqi) { .ascii-portal { font-size:min(12px,2.38cqi); } }
 .ascii-field figcaption { display:flex; justify-content:space-between; gap:10px; border-top:1px solid var(--line); padding-top:8px; color:var(--muted); font-size:10px; }
 .page-home footer { margin-top:8px; }
+.home-note { position:relative; z-index:1; max-width:640px; min-width:0; margin:4px 0 20px; padding:12px; border:1px solid var(--line); background:var(--bg); }
+.home-note h2 { margin:0 0 6px; }
+.home-note p { font-size:11px; margin:6px 0 8px; }
+.home-note label { display:block; font-size:12px; margin:10px 0 4px; }
+.home-note textarea { display:block; width:100%; min-width:0; min-height:54px; max-height:180px; resize:vertical; border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:8px; font:inherit; }
+.home-note textarea::placeholder { color:var(--muted); opacity:1; }
+.home-note textarea:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+.home-note-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; }
+.home-note-actions button,.home-note button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.home-note button:disabled,.home-note textarea:disabled { opacity:.65; }
+.home-note [hidden] { display:none !important; }
 .home-backdrop { position:fixed; inset:0; z-index:0; background-size:cover; background-position:center; background-repeat:no-repeat; pointer-events:none; }
 .home-custom-backdrop .home-grid { position:relative; z-index:1; }
 .home-custom-backdrop .crumb,.home-custom-backdrop footer { position:relative; z-index:2; }

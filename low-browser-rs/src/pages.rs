@@ -208,6 +208,20 @@ fn page_home(ctx: &PageCtx) -> String {
             )
         });
     let (clock, clock_script) = home_clock(&ctx.settings);
+    // Generic custom-protocol HTML must never include a note, even in a
+    // hidden element or script. The exact active Home document explicitly
+    // requests its saved text via a separate native-bound IPC.
+    let (note, note_script) = if ctx.settings.home_note.enabled() {
+        (
+            include_str!("../assets/home-note.html"),
+            format!(
+                "<script>{}</script>",
+                include_str!("../assets/home-note.js")
+            ),
+        )
+    } else {
+        ("", String::new())
+    };
     let backdrop = ctx
         .settings
         .home_backdrop
@@ -246,8 +260,8 @@ fn page_home(ctx: &PageCtx) -> String {
         <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a><a href="low://player">Плеер</a></nav>
         <section id="home-bookmarks"><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}{signature}</section>
         <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b></div></div>
-        {side_graphic}</div>
-        <script>{personalization}</script>{clock_script}"#,
+        {side_graphic}</div>{note}
+        <script>{personalization}</script>{clock_script}{note_script}"#,
         wordmark = include_str!("../assets/wordmark.svg"),
         session = escape(&format!("{} · {}", ctx.session, profile.label)),
         greeting = home_greeting(&profile),
@@ -513,11 +527,15 @@ fn page_settings(ctx: &PageCtx) -> String {
           <label class="compact-option"><input type="checkbox" id="home-clock-setting" {clock_checked}> Часы и дата</label>
           <p class="muted">Часы устройства, без сети и геолокации. Обновляются раз в минуту только на активной странице. Full Potato и уменьшенное движение показывают снимок времени.</p>
           <script>const homeClockBox=document.getElementById('home-clock-setting');window.lowHomeClockSetting=value=>{{homeClockBox.checked=value;}};homeClockBox.onchange=()=>send({{cmd:'set-home-clock',value:homeClockBox.checked}});</script>
+          <label class="compact-option"><input type="checkbox" id="home-note-setting" {note_checked}> Локальная заметка</label>
+          <p class="muted">До 2048 байт простого текста. Явное открытие, сохранение и очистка на домашней странице. Выключение скрывает заметку, но не удаляет её. Текст хранится в открытом виде, не для паролей; во временном окне только в памяти.</p>
+          <script>const homeNoteBox=document.getElementById('home-note-setting');window.lowHomeNoteSetting=value=>{{homeNoteBox.checked=value;}};homeNoteBox.onchange=e=>{{if(e.isTrusted)send({{cmd:'set-home-note-enabled',value:homeNoteBox.checked}});}};</script>
         </div><div class="settings-group">{}</div><div class="settings-group">{}</div>"#,
         escape(&s.homepage),
         include_str!("../assets/ascii-editor.html"),
         home_media_controls(s),
         clock_checked = if s.home_clock { "checked" } else { "" },
+        note_checked = if s.home_note.enabled() { "checked" } else { "" },
     );
     let passwords = r#"<div class="settings-group"><h2>ЛОКАЛЬНЫЕ ПАРОЛИ</h2>
       <p class="settings-hint"><strong>Откройте замок в верхней панели браузера.</strong> Там находятся сохранённые пароли текущего профиля, генератор, ручное добавление и CSV-импорт. Пароли хранятся через Windows Credential Manager или Linux Secret Service. Временный профиль или недоступное системное хранилище отключают эту функцию.</p>
@@ -810,6 +828,35 @@ mod tests {
         assert!(home.contains(r#"data-theme="dark""#));
         assert!(home.contains(THEME_CSS));
     }
+    #[test]
+    fn home_note_markup_never_contains_saved_text_or_revision() {
+        let mut store = crate::store::Store::in_memory();
+        let mut ctx = PageCtx {
+            session: "fixture".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks: vec![],
+            history: vec![],
+        };
+        assert!(!render("low://home", &ctx).contains(r#"id="home-note""#));
+        assert!(store.set_home_note_enabled(true));
+        let text = r#"SYNTHETIC_NOTE </textarea><script>alert('fixture')</script>"#;
+        assert!(store.save_home_note(0, text).is_ok());
+        // Even a direct caller giving render the *unsanitized* settings
+        // cannot cause the protocol HTML to contain private text or revision.
+        ctx.settings = store.settings().clone();
+        let home = render("low://home", &ctx);
+        assert!(home.contains(r#"id="home-note-text""#));
+        assert!(home.contains(r#"id="home-note-open""#));
+        assert!(!home.contains("SYNTHETIC_NOTE"));
+        assert!(!home.contains("alert('fixture')"));
+        assert!(!home.contains(r#"data-revision=""#));
+        assert!(!render("low://settings", &ctx).contains("SYNTHETIC_NOTE"));
+        assert!(!render("low://about", &ctx).contains(r#"id="home-note-text""#));
+    }
+
     #[test]
     fn home_clock_markup_is_opt_in_and_home_only() {
         let mut ctx = PageCtx {
