@@ -35,6 +35,7 @@ mod vault;
 mod vault_native;
 #[cfg(windows)]
 mod windows_shutdown;
+mod zapret_info;
 
 #[cfg(target_os = "linux")]
 mod backend_linux;

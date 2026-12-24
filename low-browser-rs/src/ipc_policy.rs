@@ -97,6 +97,8 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "css-extension-confirm"
                 | "css-extension-cancel"
                 | "css-extension-remove"
+                | "zapret-check"
+                | "zapret-verify"
         ),
     }
 }
@@ -273,6 +275,50 @@ mod tests {
         assert!(allow(Source::Shortcut, Shortcut::Bookmark.command()));
         assert!(!allow(Source::Shortcut, "exit"));
         assert!(!allow(Source::Shortcut, "open"));
+    }
+    #[test]
+    fn flowseal_commands_require_authenticated_settings() {
+        for cmd in ["zapret-check", "zapret-verify"] {
+            let raw = serde_json::json!({"cmd":cmd,"confirmed":true});
+            let envelope = serde_json::json!({"token":"local-secret","message":raw});
+            assert!(authenticated_page_message(
+                &envelope.to_string(),
+                Some("local-secret"),
+                Source::Settings
+            )
+            .is_some());
+            assert!(authenticated_page_message(
+                &raw.to_string(),
+                Some("local-secret"),
+                Source::Settings
+            )
+            .is_none());
+            assert!(authenticated_page_message(
+                &envelope.to_string(),
+                Some("wrong"),
+                Source::Settings
+            )
+            .is_none());
+            for source in [
+                Source::Untrusted,
+                Source::Home,
+                Source::Chrome,
+                Source::Shortcut,
+                Source::Bookmarks,
+                Source::History,
+                Source::Internal,
+            ] {
+                assert!(!allow(source, cmd));
+                assert!(authenticated_page_message(
+                    &envelope.to_string(),
+                    Some("local-secret"),
+                    source
+                )
+                .is_none());
+            }
+        }
+        assert!(!allow(Source::Settings, "zapret-install"));
+        assert!(!allow(Source::Settings, "zapret-update"));
     }
     #[test]
     fn token_and_page_scope_are_both_required() {

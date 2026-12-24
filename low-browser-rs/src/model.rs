@@ -25,6 +25,7 @@ pub enum AppEvent {
     #[cfg(all(windows, target_arch = "x86_64"))]
     Update(crate::update::State),
     Settings(u64, String),
+    ZapretMetadata(u64, Result<crate::zapret_info::ReleaseInfo, &'static str>),
     /// Смена document title во вкладочном webview: (id вкладки, новый заголовок).
     Title(u64, String),
     /// Запрос открыть URL в новой вкладке (window.open, цель _blank).
@@ -45,6 +46,7 @@ impl std::fmt::Debug for AppEvent {
             Self::Chrome(..) => "Chrome([redacted])",
             Self::VaultImportExpired(..) => "VaultImportExpired",
             Self::Settings(..) => "Settings([redacted])",
+            Self::ZapretMetadata(..) => "ZapretMetadata",
             Self::Page(..) => "Page",
             Self::Download(..) => "Download",
             Self::Activity(..) => "Activity",

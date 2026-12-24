@@ -289,6 +289,11 @@ fn page_settings(ctx: &PageCtx) -> String {
         include_str!("../assets/css-extension.html"),
         include_str!("../assets/css-extension.js")
     );
+    let zapret_info = format!(
+        "{}<script>{}</script>",
+        include_str!("../assets/zapret-info.html"),
+        include_str!("../assets/zapret-info.js")
+    );
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
     let content = format!(
@@ -339,6 +344,7 @@ fn page_settings(ctx: &PageCtx) -> String {
          <div class=\"choices\"><button class=\"choice{active}\" onclick=\"send({{cmd:'set-block-ads', value:'{next}'}})\">БЛОКИРОВКА: {state}</button></div>\n\
          {bookmark_import}\n\
          {css_extension}\n\
+         {zapret_info}\n\
          <h2>[ ДАННЫЕ ]</h2>\n\
          <div class=\"choices\">\n  \
            <button onclick=\"send({{cmd:'clear-history'}})\">ОЧИСТИТЬ ИСТОРИЮ</button>\n  \
@@ -349,6 +355,7 @@ fn page_settings(ctx: &PageCtx) -> String {
         profiles = profile_controls(),
         bookmark_import = bookmark_import,
         css_extension = css_extension,
+        zapret_info = zapret_info,
         engines = engine_html,
         themes = theme_html,
         appearance = appearance,

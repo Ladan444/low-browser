@@ -20,6 +20,10 @@ getrandom = "0.4"
 zeroize = "1"
 scraper = { version = "=0.25.0", default-features = false }
 csv = "1.4"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.11"
+semver = "1"
+base64 = "0.23.1"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 winit = "0.30"
@@ -37,10 +41,7 @@ windows = { version = "0.62.2", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDp
 webview2-com = "0.39.1"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "6", default-features = false, features = ["deflate"] }
-sha2 = "0.11"
-semver = "1"
 self-replace = "1"
 
 [profile.release]

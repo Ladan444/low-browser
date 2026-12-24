@@ -196,6 +196,55 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         Store::load_path(path.clone()).unwrap().bookmarks()[1].title,
         "New & useful"
     );
+    // Real settings IPC, using injected synthetic metadata rather than any network call.
+    engine.zapret_check_fixture = Some(crate::zapret_info::fixture_release());
+    // Reject unauthenticated raw messages even from a settings document.
+    engine.active_view().unwrap().evaluate_script(r#"window.ipc.postMessage(JSON.stringify({cmd:'zapret-check',request:9,confirmed:true}))"#).unwrap();
+    drain(&mut engine, &rx, &mut pump);
+    assert!(engine.zapret_check_fixture.is_some());
+    engine.active_view().unwrap().evaluate_script(
+        "window.lowZapretMetadata=data=>{document.body.dataset.zapretVersion=data.release?.version||'error'};window.lowZapretVerify=data=>{document.body.dataset.zapretMatch=String(data.matches)}"
+    ).unwrap();
+    post(
+        &engine,
+        json!({"cmd":"zapret-check","request":10,"confirmed":false}),
+    );
+    drain(&mut engine, &rx, &mut pump);
+    assert!(engine.zapret_check_fixture.is_some());
+    post(
+        &engine,
+        json!({"cmd":"zapret-check","request":10,"confirmed":true}),
+    );
+    let doc = engine.active_settings_document().unwrap();
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.zapret.verify(doc, 10, "YWJj") == Ok(true)
+    });
+    post(
+        &engine,
+        json!({"cmd":"zapret-verify","request":10,"confirmed":true,"archive":"YWJj"}),
+    );
+    drain(&mut engine, &rx, &mut pump);
+    let (result_send, result_recv) = mpsc::channel();
+    engine.active_view().unwrap().evaluate_script_with_callback(
+        "document.body.dataset.zapretVersion==='2.0.0' && document.body.dataset.zapretMatch==='true'",
+        move |value| {let _=result_send.send(value);}
+    ).unwrap();
+    let matched;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tick(&mut engine, &rx, &mut pump);
+        if let Ok(value) = result_recv.try_recv() {
+            matched = serde_json::from_str::<bool>(&value).unwrap_or(false);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Zapret settings result timed out"
+        );
+    }
+    assert!(matched, "native Zapret settings bridge failed");
+    engine.zapret.fixture_reset_cooldown();
+    engine.zapret_check_fixture = Some(crate::zapret_info::fixture_release());
     // A real ordinary page cannot call privileged import or vault commands,
     // even with a token previously returned to a settings document.
     engine.navigate_url(fixture.url.clone());
@@ -236,9 +285,25 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     engine.active_view().unwrap().evaluate_script(
         "window.dispatchEvent(new KeyboardEvent('keydown',{altKey:true,key:'w',bubbles:true}));"
     ).unwrap();
+    post(
+        &engine,
+        json!({"cmd":"zapret-check","request":11,"confirmed":true}),
+    );
+    post(
+        &engine,
+        json!({"cmd":"zapret-verify","request":10,"confirmed":true,"archive":"YWJj"}),
+    );
     drain(&mut engine, &rx, &mut pump);
     assert!(engine.bookmark_import.is_none());
     assert!(engine.vault.is_none());
+    assert!(
+        engine.zapret_check_fixture.is_some(),
+        "ordinary site reached the network check"
+    );
+    assert!(
+        engine.zapret.verify(doc, 10, "YWJj").is_err(),
+        "navigation did not invalidate verification"
+    );
     assert_eq!(Store::load_path(path.clone()).unwrap().bookmarks().len(), 2);
     assert_eq!(engine.tabs.len(), before_tabs);
     assert_eq!(engine.active_view().unwrap().url().unwrap(), before_url);

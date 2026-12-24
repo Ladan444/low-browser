@@ -152,6 +152,9 @@ pub struct Engine {
     password_import: Option<PendingPasswordImport>,
     bookmark_import: Option<PendingBookmarkImport>,
     css_extension_pending: Option<PendingCssExtension>,
+    zapret: crate::zapret_info::Panel,
+    #[cfg(test)]
+    zapret_check_fixture: Option<crate::zapret_info::ReleaseInfo>,
     #[cfg(windows)]
     governor: adaptive::Governor,
     #[cfg(target_os = "linux")]
@@ -487,6 +490,9 @@ impl Engine {
             password_import: None,
             bookmark_import: None,
             css_extension_pending: None,
+            zapret: Default::default(),
+            #[cfg(test)]
+            zapret_check_fixture: None,
             #[cfg(windows)]
             governor: Default::default(),
             #[cfg(target_os = "linux")]
@@ -878,7 +884,25 @@ impl Engine {
                 self.sync_update();
                 CommandOutcome::Done
             }
+            AppEvent::ZapretMetadata(generation, result) => {
+                let current = if self.panel || self.vault.is_some() {
+                    None
+                } else {
+                    self.active_settings_document()
+                };
+                if let Some((request, result)) = self.zapret.finish(generation, current, result) {
+                    let payload = match result {
+                        Ok(release) => json!({"request":request,"release":release}),
+                        Err(error) => json!({"request":request,"error":error}),
+                    };
+                    self.bookmark_reply("lowZapretMetadata", &payload);
+                }
+                CommandOutcome::Done
+            }
             AppEvent::Page(instance, loading) => {
+                if loading {
+                    self.zapret.invalidate(instance);
+                }
                 if loading
                     && self
                         .bookmark_import
@@ -946,6 +970,7 @@ impl Engine {
                         })
                 }) =>
             {
+                let body = zeroize::Zeroizing::new(body);
                 self.handle_ipc(&body, source)
             }
             AppEvent::Shortcut(id, shortcut) if self.active_tab().is_some_and(|t| t.owns(id)) => {
@@ -1091,6 +1116,52 @@ impl Engine {
                 self.css_extension_pending = None;
                 let saved = lock_store(&self.ctx.store).set_css_extension(None);
                 self.css_extension_saved(saved);
+            }
+            _ => {}
+        }
+    }
+
+    fn zapret_command(&mut self, cmd: &str, msg: &Value) {
+        let Some(document) = self.active_settings_document() else {
+            return;
+        };
+        let Some(request) = msg["request"].as_u64() else {
+            return;
+        };
+        if msg["confirmed"] != true {
+            return;
+        }
+        match cmd {
+            "zapret-check" => match self.zapret.begin(document, request) {
+                Ok(generation) => {
+                    let proxy = self.ctx.proxy.clone();
+                    #[cfg(test)]
+                    if let Some(release) = self.zapret_check_fixture.take() {
+                        proxy(AppEvent::ZapretMetadata(generation, Ok(release)));
+                        return;
+                    }
+                    std::thread::spawn(move || {
+                        proxy(AppEvent::ZapretMetadata(
+                            generation,
+                            crate::zapret_info::check(),
+                        ));
+                    });
+                }
+                Err(error) => self.bookmark_reply(
+                    "lowZapretMetadata",
+                    &json!({"request":request,"error":error}),
+                ),
+            },
+            "zapret-verify" => {
+                let Some(encoded) = msg["archive"].as_str() else {
+                    return;
+                };
+                let result = self.zapret.verify(document, request, encoded);
+                let payload = match result {
+                    Ok(matches) => json!({"request":request,"matches":matches}),
+                    Err(error) => json!({"request":request,"error":error}),
+                };
+                self.bookmark_reply("lowZapretVerify", &payload);
             }
             _ => {}
         }
@@ -1565,6 +1636,17 @@ impl Engine {
             return CommandOutcome::Done;
         }
         if self.panel && (!chrome || !matches!(cmd, "energy" | "window" | "chrome-ready")) {
+            return CommandOutcome::Done;
+        }
+        if matches!(cmd, "zapret-check" | "zapret-verify") {
+            if settings && !chrome {
+                self.zapret_command(cmd, &message);
+            }
+            // Do not retain local file bytes in parsed IPC storage.
+            if let Some(Value::String(value)) = message.get_mut("archive") {
+                use zeroize::Zeroize;
+                value.zeroize();
+            }
             return CommandOutcome::Done;
         }
         if matches!(

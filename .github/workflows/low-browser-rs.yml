@@ -45,10 +45,11 @@ jobs:
         working-directory: low-browser-rs
         run: node --test tools/appearance.test.cjs
       - name: Test workspace
+        id: workspace
         working-directory: low-browser-rs
         run: cargo test --workspace --locked
       - name: Native Linux Secret Service vault
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: |
@@ -68,7 +69,7 @@ jobs:
             xvfb-run -a cargo test --locked native_vault_ui -- --ignored --test-threads=1
           '
       - name: Native Windows Credential Manager vault
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: |
@@ -76,32 +77,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked native_vault_ui -- --ignored --test-threads=1
       - name: Native WebKitGTK bookmark import UI
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
       - name: Native WebView2 bookmark import UI
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
       - name: Native Linux adaptive energy
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: xvfb-run -a cargo test --locked native_linux_energy -- --ignored --test-threads=1
       - name: Native WebKitGTK profile storage isolation
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: xvfb-run -a cargo test --locked profile_webview_isolation -- --ignored --test-threads=1
       - name: Native WebView2 profile storage isolation
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: cargo test --locked profile_webview_isolation -- --ignored --test-threads=1
       - name: Windows pristine WebView2 cookie and DPAPI control
-        if: runner.os == 'Windows' && !cancelled()
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
         shell: pwsh
