@@ -25,7 +25,7 @@
 
 ## План разработки
 
-[Семь направлений, зависимости и критерии приёмки](00-foundation/ROADMAP.md) · Приоритет — Adaptive, изоляция профилей и защита данных.
+[Семь направлений, зависимости и критерии приёмки](00-foundation/ROADMAP.md) · [Тематический план версий (RU / EN)](00-foundation/RELEASE_ROADMAP.md) · Приоритет — Adaptive, изоляция профилей и защита данных.
 
 [Видение](00-foundation/VISION.md) · [Спецификация](00-foundation/SPEC.md) · [Архитектура](00-foundation/ARCHITECTURE.md) · [Правила](00-foundation/AGENTS.md)
 

@@ -26,7 +26,7 @@ Import uses local HTML bookmark and password CSV exports, not Google/Mozilla OAu
 <a name="план-разработки"></a>
 ## Development roadmap
 
-[Seven areas, dependencies and acceptance criteria](00-foundation/ROADMAP.md) · Priorities: Adaptive Energy Power, profile isolation, and data protection.
+[Seven areas, dependencies and acceptance criteria](00-foundation/ROADMAP.md) · [Themed release roadmap (RU / EN)](00-foundation/RELEASE_ROADMAP.md#english) · Priorities: Adaptive Energy Power, profile isolation, and data protection.
 
 [Vision](00-foundation/VISION.md) · [Specification](00-foundation/SPEC.md) · [Architecture](00-foundation/ARCHITECTURE.md) · [Rules](00-foundation/AGENTS.md)
 
