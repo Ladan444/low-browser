@@ -86,6 +86,30 @@ fn evaluate(view: &WebView, script: &str, pump: &mut impl FnMut()) -> Value {
         .unwrap_or_else(|_| panic!("native callback was not JSON: {result:?}"))
 }
 
+fn await_document(view: &WebView, url: &str, pump: &mut impl FnMut()) {
+    // WebView2 can emit completion for its initial about:blank before the
+    // requested navigation settles. Never run a storage assertion there.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = evaluate(
+            view,
+            "({url:location.href,title:document.title,ready:document.readyState})",
+            pump,
+        );
+        if state["url"].as_str() == Some(url)
+            && state["title"].as_str() == Some("LOW profile isolation fixture")
+            && state["ready"].as_str() == Some("complete")
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture did not reach expected HTTP origin {url}; actual {state}"
+        );
+        pump();
+    }
+}
+
 fn probe(view: &WebView, marker: Option<&str>, pump: &mut impl FnMut()) -> Value {
     let value = serde_json::to_string(&marker).unwrap();
     let script = format!(
@@ -104,7 +128,7 @@ fn probe(view: &WebView, marker: Option<&str>, pump: &mut impl FnMut()) -> Value
         const indexed=await new Promise((ok,fail)=>{{const q=db.transaction('storage').objectStore('storage').get('marker');q.onsuccess=()=>ok(q.result??null);q.onerror=()=>fail(q.error);}});
         db.close();
         window.__lowProbe={{cookie:document.cookie.split('; ').find(x=>x.startsWith('low_probe='))?.slice(10)??null,local:localStorage.getItem('low_probe'),indexed}};
-      }}catch(error){{window.__lowProbe={{error:String(error)}};}}}})();
+      }}catch(error){{window.__lowProbe={{error:String(error),url:location.href,origin:location.origin}};}}}})();
       true
     "#
     );
@@ -159,6 +183,7 @@ fn exercise(
         let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
         let (view, ready) = make(&mut context);
         await_value(&ready, &mut pump);
+        await_document(&view, &fixture.url, &mut pump);
         assert_eq!(
             probe(&view, None, &mut pump),
             expected(None),
@@ -182,6 +207,7 @@ fn exercise(
         );
         let (sibling, ready) = make(context);
         await_value(&ready, &mut pump);
+        await_document(&sibling, &fixture.url, &mut pump);
         assert_eq!(
             probe(&sibling, None, &mut pump),
             expected(Some(&marker)),
@@ -215,6 +241,7 @@ fn exercise(
         let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
         let (view, ready) = make(&mut context);
         await_value(&ready, &mut pump);
+        await_document(&view, &fixture.url, &mut pump);
         let marker = format!("profile-{i}");
         assert_eq!(
             probe(&view, None, &mut pump),
