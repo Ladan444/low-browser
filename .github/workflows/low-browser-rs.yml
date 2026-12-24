@@ -86,6 +86,11 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+      - name: Native synthetic isolated-world autofill marker (not a browser feature)
+        if: runner.environment == 'github-hosted' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 12
+        run: python tools/native_autofill_fixture.py
       - name: Native Linux adaptive energy
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs

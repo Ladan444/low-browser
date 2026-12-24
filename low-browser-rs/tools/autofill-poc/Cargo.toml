@@ -1,0 +1,9 @@
+[package]
+name = "low-autofill-marker-poc"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+url = "2"
+getrandom = "0.4"

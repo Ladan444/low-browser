@@ -150,6 +150,17 @@ pub fn open() -> Result<Vault, VaultError> {
     Err(VaultError::Unsupported)
 }
 
+// Research harness only: opens the real OS backend from the caller's
+// explicitly captured, locked fixture profile. No global profile mutation.
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(crate) fn open_test_profile(
+    directory: &std::path::Path,
+    profile: &str,
+    temporary: bool,
+) -> Result<Vault, VaultError> {
+    Vault::open(directory, profile, temporary, Box::new(Native))
+}
+
 #[cfg(all(test, any(windows, target_os = "linux")))]
 #[test]
 #[ignore = "requires an OS credential store; uses only synthetic random-ID records"]
