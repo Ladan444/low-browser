@@ -87,6 +87,8 @@ pub struct Settings {
     pub block_ads: bool,
     #[serde(default)]
     pub layout: TabLayout,
+    #[serde(default, deserialize_with = "read_bookmark_bar")]
+    pub bookmark_bar: bool,
     #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
     #[serde(default, deserialize_with = "read_palette")]
@@ -97,6 +99,12 @@ pub struct Settings {
     pub css_extension: Option<crate::css_extension::CssExtension>,
     #[serde(default, deserialize_with = "read_budget")]
     pub power: crate::energy::Budget,
+}
+
+fn read_bookmark_bar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_bool()
+        .unwrap_or(false))
 }
 
 fn read_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Palette>, D::Error> {
@@ -158,6 +166,7 @@ impl Default for Settings {
             homepage: "low://home".into(),
             block_ads: true,
             layout: TabLayout::default(),
+            bookmark_bar: false,
             theme: Theme::default(),
             custom_palette: None,
             ascii_art: None,
@@ -394,6 +403,60 @@ impl Store {
 
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.disk.bookmarks
+    }
+
+    pub fn set_bookmark_bar(&mut self, enabled: bool) -> bool {
+        let old = self.disk.settings.bookmark_bar;
+        self.disk.settings.bookmark_bar = enabled;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.bookmark_bar = old;
+            false
+        }
+    }
+
+    // Keep sync payload and the number of focusable buttons bounded. The
+    // separate Bookmarks page always remains available for the full list.
+    pub fn bookmark_bar_links(&self) -> Vec<Bookmark> {
+        if !self.disk.settings.bookmark_bar {
+            return Vec::new();
+        }
+        let mut known = std::collections::HashSet::new();
+        self.disk
+            .bookmarks
+            .iter()
+            .filter_map(|b| {
+                let url = if b.url.starts_with("low://")
+                    && crate::ipc_policy::page_source(&b.url, false)
+                        != crate::ipc_policy::Source::Untrusted
+                {
+                    b.url.trim_end_matches('/').to_owned()
+                } else if (b.url.starts_with("https://") || b.url.starts_with("http://"))
+                    && !b.url.contains('\\')
+                    && !b.url.chars().any(char::is_whitespace)
+                    && b.url.split_once("://").is_some_and(|(_, rest)| {
+                        !rest
+                            .split(['/', '?', '#'])
+                            .next()
+                            .unwrap_or("")
+                            .contains('@')
+                    })
+                {
+                    crate::bookmark_import::normalized_url(&b.url)?
+                } else {
+                    return None;
+                };
+                if !known.insert(url.clone()) {
+                    return None;
+                }
+                Some(Bookmark {
+                    title: crate::bookmark_import::clean_title(&b.title, &url),
+                    url,
+                })
+            })
+            .take(24)
+            .collect()
     }
 
     /// Revalidate and merge rather than toggling or replacing existing items.
@@ -639,6 +702,56 @@ mod tests {
             .is_bookmarked("https://example.org/"));
         a.close().unwrap();
         b.close().unwrap();
+    }
+
+    #[test]
+    fn bookmark_bar_is_opt_in_profile_local_and_validates_legacy_links() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a.json");
+        let b = root.path().join("b.json");
+        let mut first = Store::load_path(a.clone()).unwrap();
+        let second = Store::load_path(b.clone()).unwrap();
+        for url in [
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "file:///tmp/test",
+            "https://user:pass@example.org/",
+            "https://@example.org/",
+            "https:example.org",
+            "low://evil",
+            "low://help?unsafe=1",
+            "https://example.org/",
+            "low://help",
+        ] {
+            first.toggle_bookmark("<unsafe>", url);
+        }
+        assert!(!first.settings().bookmark_bar);
+        assert!(first.bookmark_bar_links().is_empty());
+        assert!(first.set_bookmark_bar(true));
+        let links = first.bookmark_bar_links();
+        assert_eq!(
+            links.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(),
+            ["low://help", "https://example.org/"]
+        );
+        assert_eq!(links[0].title, "<unsafe>");
+        assert!(second.bookmark_bar_links().is_empty());
+        assert!(!Store::load_path(b).unwrap().settings().bookmark_bar);
+        let mut first = Store::load_path(a).unwrap();
+        assert!(first.settings().bookmark_bar);
+        assert!(first.bookmark_bar_links() == links);
+        assert!(first.set_bookmark_bar(false));
+        assert!(first.bookmark_bar_links().is_empty());
+        assert_eq!(first.bookmarks().len(), 10);
+        let legacy = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true}"#,
+        )
+        .unwrap();
+        assert!(!legacy.bookmark_bar);
+        let invalid = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true,"bookmark_bar":"true"}"#,
+        )
+        .unwrap();
+        assert!(!invalid.bookmark_bar);
     }
 
     #[test]

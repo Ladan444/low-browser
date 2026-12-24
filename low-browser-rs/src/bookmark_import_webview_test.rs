@@ -267,12 +267,119 @@ fn assert_settings_layout(
     choose_settings_section(engine, rx, pump, "import");
 }
 
+fn bookmark_bar_native_state(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) -> Value {
+    let (tx, result) = mpsc::channel();
+    engine.chrome.as_ref().unwrap().evaluate_script_with_callback(
+        r#"({hidden:document.getElementById('bookmarkBar').hidden,links:[...document.querySelectorAll('#bookmarkLinks button')].map(b=>b.textContent),height:document.getElementById('bookmarkBar').getBoundingClientRect().height})"#,
+        move |value| {let _ = tx.send(value);},
+    ).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tick(engine, rx, pump);
+        if let Ok(value) = result.try_recv() {
+            return serde_json::from_str(&value).expect("native bookmark bar JSON");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native bookmark bar DOM callback timed out"
+        );
+    }
+}
+
+fn assert_bookmark_bar(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    path: &std::path::Path,
+) {
+    choose_settings_section(engine, rx, pump, "appearance");
+    assert_eq!(
+        bookmark_bar_native_state(engine, rx, pump),
+        json!({"hidden":true,"links":[],"height":0})
+    );
+    let original_bounds = engine.page_bounds(1100., 760.);
+    // Synthetic UI click still exercises the real authenticated Settings message.
+    let toggle = "document.getElementById('bookmark-bar-setting').click();true";
+    assert_eq!(evaluate_active(engine, rx, pump, toggle), Value::Bool(true));
+    until(engine, rx, pump, "bookmark bar persisted on", |e| {
+        lock_store(&e.ctx.store).settings().bookmark_bar
+    });
+    drain(engine, rx, pump);
+    assert_eq!(
+        bookmark_bar_native_state(engine, rx, pump),
+        json!({"hidden":false,"links":["Original"],"height":34})
+    );
+    let bar_bounds = engine.page_bounds(1100., 760.);
+    let before = original_bounds.position.to_logical::<f64>(1.);
+    let after = bar_bounds.position.to_logical::<f64>(1.);
+    assert_eq!(after.y - before.y, BOOKMARK_BAR);
+    assert_eq!(engine.active_tab().unwrap().bounds, Some(bar_bounds));
+    assert!(
+        Store::load_path(path.to_path_buf())
+            .unwrap()
+            .settings()
+            .bookmark_bar
+    );
+    use crate::ipc_policy::Source;
+    for source in [
+        Source::Chrome,
+        Source::Untrusted,
+        Source::Home,
+        Source::Bookmarks,
+        Source::History,
+        Source::Internal,
+        Source::Shortcut,
+    ] {
+        engine.handle_ipc(r#"{"cmd":"set-bookmark-bar","value":false}"#, source);
+        assert!(lock_store(&engine.ctx.store).settings().bookmark_bar);
+    }
+    let original = engine.active_tab().unwrap().url.clone();
+    engine.handle_ipc(
+        r#"{"cmd":"open-bookmark-bar","value":"https://invalid.example/not-saved"}"#,
+        Source::Chrome,
+    );
+    assert_eq!(engine.active_tab().unwrap().url, original);
+    assert_eq!(evaluate_active(engine, rx, pump, toggle), Value::Bool(true));
+    until(engine, rx, pump, "bookmark bar persisted off", |e| {
+        !lock_store(&e.ctx.store).settings().bookmark_bar
+    });
+    drain(engine, rx, pump);
+    assert_eq!(
+        bookmark_bar_native_state(engine, rx, pump),
+        json!({"hidden":true,"links":[],"height":0})
+    );
+    assert_eq!(engine.active_tab().unwrap().bounds, Some(original_bounds));
+    assert!(
+        !Store::load_path(path.to_path_buf())
+            .unwrap()
+            .settings()
+            .bookmark_bar
+    );
+    assert_eq!(lock_store(&engine.ctx.store).bookmarks().len(), 1);
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     let fixture = Fixture::new();
     let path = root.join("state.json");
-    let mut store = Store::load_path(path.clone()).unwrap();
-    store.set_homepage("low://settings");
-    store.toggle_bookmark("Original", "https://fixture.invalid/existing");
+    // The published v0.0.6 schema, not a snapshot manufactured by the new
+    // version. Synthetic data only: existing profile can open unchanged.
+    let legacy = include_bytes!("../tools/fixtures/v0.0.6-synthetic-state.json");
+    std::fs::write(&path, legacy).unwrap();
+    let store = Store::load_path(path.clone()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().as_slice(), legacy);
+    assert_eq!(store.settings().effective_theme(), Theme::Custom);
+    assert_eq!(store.settings().search, "brave");
+    assert!(!store.settings().block_ads);
+    assert!(store.settings().custom_palette.is_some());
+    assert!(store.settings().ascii_art.is_some());
+    assert_eq!(store.bookmarks().len(), 1);
+    assert_eq!(store.bookmarks()[0].title, "Original");
+    let old_palette = store.settings().custom_palette.clone();
+    let old_ascii = store.settings().ascii_art.clone();
     let (tx, rx) = mpsc::channel();
     let proxy = Arc::new(move |event| {
         let _ = tx.send(event);
@@ -284,7 +391,21 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         e.active_settings_document().is_some()
     });
     assert_settings_ready(&mut engine, &rx, &mut pump, "initial settings");
+    assert_bookmark_bar(&mut engine, &rx, &mut pump, &path);
     assert_settings_layout(&mut engine, &rx, &mut pump);
+    // The real theme change has saved v0.0.7 state but must preserve every
+    // unrelated value and the pre-existing v0.0.6 bookmark.
+    {
+        let saved = Store::load_path(path.clone()).unwrap();
+        assert_eq!(saved.settings().effective_theme(), Theme::Light);
+        assert_eq!(saved.settings().custom_palette, old_palette);
+        assert_eq!(saved.settings().ascii_art, old_ascii);
+        assert_eq!(saved.settings().search, "brave");
+        assert!(!saved.settings().block_ads);
+        assert_eq!(saved.settings().homepage, "low://settings");
+        assert_eq!(saved.bookmarks().len(), 1);
+        assert_eq!(saved.bookmarks()[0].title, "Original");
+    }
     let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
         <DT><A HREF="https://fixture.invalid/existing">Overwriting is forbidden</A>
         <DT><A HREF="https://fixture.invalid/new">New &amp; useful</A>

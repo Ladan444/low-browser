@@ -57,6 +57,7 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "install-update"
                 | "chrome-ready"
                 | "toggle-bookmark"
+                | "open-bookmark-bar"
                 | "vault"
         ),
         Source::Shortcut => matches!(
@@ -77,6 +78,7 @@ pub fn allow(source: Source, cmd: &str) -> bool {
             "open"
                 | "tab-layout"
                 | "set-theme"
+                | "set-bookmark-bar"
                 | "set-custom-theme"
                 | "reset-custom-theme"
                 | "set-ascii-art"

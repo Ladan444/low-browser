@@ -11,8 +11,45 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchite
 }
 $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
 if ([IO.Path]::GetFileName($compilerPath) -ine 'ISCC.exe') { throw 'Expected an existing Inno Setup ISCC.exe.' }
-$compilerVersion = (Get-Item -LiteralPath $compilerPath).VersionInfo.ProductVersion
-if ($compilerVersion -notmatch '^6\.7\.4(?:\.0)?$') { throw "Expected pinned Inno Setup 6.7.4, observed $compilerVersion." }
+# ISCC's PE product version may be 0.0.0.0. Verify provenance first, then
+# query the engine with a no-output compile; /? in 6.7.4 only shows major v6.
+$hash = (Get-FileHash -LiteralPath $compilerPath -Algorithm SHA256).Hash
+$ciProvisioned = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+    $env:LOW_ISCC -and $compilerPath -ieq $env:LOW_ISCC -and
+    $env:LOW_ISCC_SHA256 -match '^[A-Fa-f0-9]{64}$' -and $hash -ieq $env:LOW_ISCC_SHA256
+if (!$ciProvisioned) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $compilerPath
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)(?:^|,\s*)CN=Pyrsys B\.V\.(?:,|$)') {
+        throw 'Compiler provenance is not the pinned CI installation or a valid official Pyrsys B.V. signed ISCC.'
+    }
+}
+$probeDir = Join-Path ([IO.Path]::GetTempPath()) ('low-iscc-probe-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probeDir | Out-Null
+$probe = Join-Path $probeDir 'version.iss'
+try {
+    @'
+[Setup]
+AppName=LOW Compiler Version Probe
+AppVersion=1.0
+DefaultDirName={localappdata}\LOW Compiler Version Probe
+PrivilegesRequired=lowest
+Output=no
+Uninstallable=no
+'@ | Set-Content -LiteralPath $probe -Encoding ascii
+    $probeOutput = @(& $compilerPath '/O-' $probe 2>&1 | ForEach-Object { $_.ToString() })
+    $probeExit = $LASTEXITCODE
+    # Tagged ISCC.dpr emits "Compiler engine version: " + Ver.Title + Ver.Version.
+    # Require exactly one version line, an exact pinned numeric version, and success.
+    $versionLines = @($probeOutput | Where-Object { $_ -match '^Compiler engine version:' })
+    if ($probeExit -ne 0 -or $versionLines.Count -ne 1 -or $versionLines[0] -notmatch '^Compiler engine version: Inno Setup(?: 6)? 6\.7\.4(?:\.0)?\s*$') {
+        throw 'Expected exact Inno Setup engine 6.7.4 from successful no-output probe.'
+    }
+    if (Get-ChildItem -LiteralPath $probeDir -File | Where-Object Name -ne 'version.iss') { throw 'Unexpected output from no-output compiler probe.' }
+    Write-Host 'Pinned Inno Setup compiler engine 6.7.4 verified.'
+} finally {
+    Remove-Item -LiteralPath $probe -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $probeDir -ErrorAction SilentlyContinue
+}
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
 Push-Location "$PSScriptRoot/.."
 try {

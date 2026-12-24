@@ -24,6 +24,7 @@ mod linux_adaptive;
 const NAV: f64 = 52.;
 const STRIP: f64 = 44.;
 const RAIL: f64 = 56.;
+const BOOKMARK_BAR: f64 = 34.;
 
 /// Контекст, общий для всех webview.
 #[derive(Clone)]
@@ -233,7 +234,8 @@ fn inset_frame(bounds: Rect, edge: Edge) -> Rect {
     rect(p.x + l, p.y, s.width - l - r, s.height - b)
 }
 
-fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
+fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool, bookmark_bar: bool) -> Rect {
+    let nav = NAV + if bookmark_bar { BOOKMARK_BAR } else { 0. };
     match layout.edge {
         Edge::Left | Edge::Right => {
             let width = if layout.compact && !expanded {
@@ -243,13 +245,13 @@ fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
             };
             rect(
                 if layout.edge == Edge::Left { width } else { 0. },
-                NAV,
+                nav,
                 w - width,
-                h - NAV,
+                h - nav,
             )
         }
-        Edge::Top => rect(0., NAV + STRIP, w, h - NAV - STRIP),
-        Edge::Bottom => rect(0., NAV, w, h - NAV - STRIP),
+        Edge::Top => rect(0., nav + STRIP, w, h - nav - STRIP),
+        Edge::Bottom => rect(0., nav, w, h - nav - STRIP),
     }
 }
 
@@ -603,8 +605,14 @@ impl Engine {
         lock_store(&self.ctx.store).settings().layout.normalized()
     }
     fn page_bounds(&self, w: f64, h: f64) -> Rect {
-        let layout = self.tab_layout();
-        let result = content_bounds(w, h, layout, self.expanded && !cfg!(windows));
+        let (layout, bookmark_bar) = {
+            let store = lock_store(&self.ctx.store);
+            (
+                store.settings().layout.normalized(),
+                store.settings().bookmark_bar,
+            )
+        };
+        let result = content_bounds(w, h, layout, self.expanded && !cfg!(windows), bookmark_bar);
         #[cfg(windows)]
         if crate::custom_frame() && !self.spawner.maximized() {
             return inset_frame(result, layout.edge);
@@ -1751,6 +1759,51 @@ impl Engine {
                 CommandOutcome::Done
             }
             "open" if crate::ipc_policy::trusted_link(source, &value) => self.navigate_raw(&value),
+            "open-bookmark-bar" if chrome => {
+                // Only an actual visible current-profile entry can navigate;
+                // do not pass arbitrary legacy strings to the search resolver.
+                let valid = lock_store(&self.ctx.store)
+                    .bookmark_bar_links()
+                    .iter()
+                    .any(|b| b.url == value);
+                if valid {
+                    self.navigate_url(value);
+                }
+                CommandOutcome::Done
+            }
+            "set-bookmark-bar" if settings && self.active_settings_document().is_some() => {
+                let Some(enabled) = message["value"].as_bool() else {
+                    return CommandOutcome::Done;
+                };
+                let saved = lock_store(&self.ctx.store).set_bookmark_bar(enabled);
+                self.resize_active();
+                self.set_status(
+                    if saved {
+                        "[ ok ] панель закладок сохранена"
+                    } else {
+                        "[ error ] панель закладок не сохранена"
+                    }
+                    .into(),
+                );
+                self.sync_chrome();
+                let current = lock_store(&self.ctx.store).settings().bookmark_bar;
+                for view in self
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.url == "low://settings")
+                    .filter_map(|tab| tab.view.as_ref())
+                    .filter(|view| {
+                        view.url().ok().is_some_and(|url| {
+                            crate::ipc_policy::page_source(&url, cfg!(windows))
+                                == crate::ipc_policy::Source::Settings
+                        })
+                    })
+                {
+                    let _ = view.evaluate_script(&format!("window.lowBookmarkBar?.({current})"));
+                }
+                CommandOutcome::Done
+            }
+
             "energy" if chrome => {
                 self.energy_command(&message);
                 self.sync_chrome();
@@ -2125,7 +2178,7 @@ impl Engine {
         let tab = self.active_tab();
         let url = tab.map_or("", |t| t.url.as_str());
         let title = tab.map_or("", |t| t.title.as_str());
-        let (layout, power, search, theme, palette, bookmarked) = {
+        let (layout, power, search, theme, palette, bookmarked, bookmark_bar, bookmark_links) = {
             let store = lock_store(&self.ctx.store);
             let settings = store.settings();
             (
@@ -2135,6 +2188,8 @@ impl Engine {
                 settings.effective_theme().as_str(),
                 settings.active_palette().cloned(),
                 store.is_bookmarked(url),
+                settings.bookmark_bar,
+                store.bookmark_bar_links(),
             )
         };
         let status = self.status.as_deref();
@@ -2157,6 +2212,7 @@ impl Engine {
         "url": url,
         "title": title,
         "bookmarked": bookmarked,
+        "bookmarkBar": { "enabled": bookmark_bar, "links": bookmark_links, "height": BOOKMARK_BAR },
         "blocked": self.ctx.blocked.load(Ordering::Relaxed),
         "status": status,
         "search": search,
@@ -2268,7 +2324,7 @@ mod tests {
             ..Default::default()
         };
         let expected = rect(344., NAV, 656., 648.);
-        let actual = content_bounds(1000., 700., layout, false);
+        let actual = content_bounds(1000., 700., layout, false, false);
         assert_eq!(actual.position, expected.position);
         assert_eq!(actual.size, expected.size);
     }
@@ -2291,9 +2347,29 @@ mod tests {
                     ..Default::default()
                 },
                 expanded,
+                false,
             );
             assert_eq!(bounds.position, rect(x, y, w, h).position);
             assert_eq!(bounds.size, rect(x, y, w, h).size);
+            let with_bar = content_bounds(
+                1000.,
+                700.,
+                TabLayout {
+                    edge,
+                    compact,
+                    ..Default::default()
+                },
+                expanded,
+                true,
+            );
+            assert_eq!(
+                with_bar.position,
+                rect(x, y + BOOKMARK_BAR, w, h - BOOKMARK_BAR).position
+            );
+            assert_eq!(
+                with_bar.size,
+                rect(x, y + BOOKMARK_BAR, w, h - BOOKMARK_BAR).size
+            );
         }
     }
 }

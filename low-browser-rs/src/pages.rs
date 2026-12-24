@@ -83,7 +83,36 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
     )
 }
 
+fn home_greeting(profile: &crate::profiles::ProfileInfo) -> String {
+    // Only the current named local profile contributes a label. Default and
+    // temporary windows use the generic greeting and expose no nickname.
+    let label = if profile.temporary || profile.id == "default" {
+        ""
+    } else {
+        &profile.label
+    };
+    format!(
+        r#"<div id="home-greeting-row" class="home-greeting-row" data-profile="{}" hidden><p id="home-greeting" class="home-greeting"></p><button id="home-greeting-toggle" type="button" aria-controls="home-greeting" aria-expanded="true">Скрыть</button></div>"#,
+        escape(label)
+    )
+}
+
+fn home_dev_signature(bookmarks: &[Bookmark]) -> &'static str {
+    // Match the exact subset rendered below; do not show a signature for an
+    // empty list or a list containing only rejected legacy destinations.
+    if bookmarks
+        .iter()
+        .take(6)
+        .any(|b| crate::ipc_policy::trusted_link(crate::ipc_policy::Source::Internal, &b.url))
+    {
+        r#"<p id="home-dev-signature" class="home-dev-signature" hidden></p>"#
+    } else {
+        ""
+    }
+}
+
 fn page_home(ctx: &PageCtx) -> String {
+    let profile = crate::profiles::active_info();
     let bookmarks = if ctx.bookmarks.is_empty() {
         "<p class=\"muted\">Закладок пока нет. Нажмите ★ на нужной странице.</p>".to_string()
     } else {
@@ -111,26 +140,26 @@ fn page_home(ctx: &PageCtx) -> String {
         });
     let content = format!(
         r#"<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
-        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div></header>
+        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div>{greeting}</header>
         <form class="promptline" onsubmit="event.preventDefault(); const v=this.q.value.trim(); if(v)send({{cmd:'open',value:v}})">
         <label class="prompt" for="q">low:~$</label>
         <input id="q" name="q" type="text" autocomplete="off" spellcheck="false" placeholder="Поиск, адрес или /команда" autofocus>
         <button type="submit" aria-label="Открыть">↵</button></form>
         <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a></nav>
-        <section><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}</section>
+        <section id="home-bookmarks"><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}{signature}</section>
         <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b></div></div>
         <figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
-        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure></div>"#,
+        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure></div>
+        <script>{personalization}</script>"#,
         wordmark = include_str!("../assets/wordmark.svg"),
         portal = portal,
         cols = cols,
         rows = rows,
         ratio = 166.2 / cols as f64,
-        session = escape(&format!(
-            "{} · {}",
-            ctx.session,
-            crate::profiles::active_info().label
-        )),
+        session = escape(&format!("{} · {}", ctx.session, profile.label)),
+        greeting = home_greeting(&profile),
+        signature = home_dev_signature(&ctx.bookmarks),
+        personalization = include_str!("../assets/home-personalization.js"),
         search = escape(&ctx.settings.search),
         n = ctx.bookmarks.len(),
         tabs = ctx.tab_count,
@@ -213,14 +242,12 @@ fn profile_controls() -> String {
         r#"<h2>ЛОКАЛЬНЫЕ ПРОФИЛИ</h2>
       <p>Текущий профиль: <b>{current}</b>. Настройки, закладки и сессии изолированы; профили открываются в отдельных окнах.</p>
       <div class="choices" aria-label="Локальные профили">{list}</div>
-      <form class="rowline" onsubmit="event.preventDefault();send({{cmd:'create-profile',value:this.profile.value.trim()}})">
-        <input name="profile" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{{0,31}}" placeholder="Например, work" aria-label="Имя нового профиля" autocomplete="off" spellcheck="false">
-        <button type="submit">Создать профиль</button>
-      </form>
-      <p class="muted">1–32 строчных латинских букв, цифр, дефисов или подчёркиваний. Только локальные профили, без облачной синхронизации.</p>
+      {create_dialog}<script>{create_script}</script>
       <div class="choices"><button onclick="send({{cmd:'open-temporary-profile'}})">Открыть временное окно</button></div>
       <p class="muted">Настройки и закладки временного окна остаются в памяти, данные сайтов — в отдельной папке. LOW удаляет её при закрытии или повторяет очистку после сбоя; отсутствие всех следов не гарантируется.</p>"#,
-        current = escape(&current.label)
+        current = escape(&current.label),
+        create_dialog = include_str!("../assets/profile-create-dialog.html"),
+        create_script = include_str!("../assets/profile-create-dialog.js")
     )
 }
 
@@ -299,7 +326,12 @@ fn page_settings(ctx: &PageCtx) -> String {
             <input id="tab-width" type="range" min="112" max="340" step="2">
          </label>
          <p class="muted">Тяните внутренний край боковой панели, чтобы изменить её ширину. Двойной щелчок вернёт исходный размер.</p>
+         <label class="compact-option"><input type="checkbox" id="bookmark-bar-setting" {bookmark_bar}> Показывать панель закладок</label>
+         <p class="muted">Первые 24 доступные закладки текущего профиля. Остальные — в разделе «Все закладки».</p>
          <script>
+         const bookmarkBarBox=document.getElementById('bookmark-bar-setting');
+         window.lowBookmarkBar=value=>{{bookmarkBarBox.checked=value;}};
+         bookmarkBarBox.onchange=()=>{{send({{cmd:'set-bookmark-bar',value:bookmarkBarBox.checked}});}};
          const layout={layout}, box=document.getElementById('compact');
          const range=document.getElementById('tab-width'), size=document.getElementById('tab-size');
          window.lowLayout=next=>{{ Object.assign(layout,next); renderLayout(); }};
@@ -319,7 +351,8 @@ fn page_settings(ctx: &PageCtx) -> String {
          function saveLayout(){{renderLayout();send({{cmd:'tab-layout',value:layout}})}}
          box.onchange=()=>{{layout.compact=box.checked;saveLayout()}};
          renderLayout();
-         </script>"#
+         </script>"#,
+        bookmark_bar = if s.bookmark_bar { "checked" } else { "" },
     );
     let profiles = profile_controls();
     let appearance = format!(
@@ -537,6 +570,79 @@ mod tests {
         assert!(home.contains(r#"data-theme="dark""#));
         assert!(home.contains(THEME_CSS));
     }
+    #[test]
+    fn home_greeting_escapes_current_named_profile_and_omits_other_labels() {
+        let mut profile = crate::profiles::ProfileInfo {
+            id: "local".into(),
+            label: r#"local"><script>alert(1)</script>"#.into(),
+            temporary: false,
+        };
+        let greeting = home_greeting(&profile);
+        assert!(greeting
+            .contains(r#"data-profile="local&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;""#));
+        assert!(!greeting.contains("<script>"));
+        profile.temporary = true;
+        assert!(home_greeting(&profile).contains(r#"data-profile="""#));
+        assert!(!home_greeting(&profile).contains("alert"));
+        profile.temporary = false;
+        profile.id = "default".into();
+        assert!(home_greeting(&profile).contains(r#"data-profile="""#));
+    }
+
+    #[test]
+    fn home_signature_only_follows_valid_rendered_bookmarks() {
+        assert!(home_dev_signature(&[]).is_empty());
+        let rejected = Bookmark {
+            title: "Not executable".into(),
+            url: "javascript:alert(1)".into(),
+        };
+        let real = Bookmark {
+            title: "Real".into(),
+            url: "https://example.test/".into(),
+        };
+        assert!(home_dev_signature(&[rejected.clone()]).is_empty());
+        let mut bookmarks = vec![rejected; 6];
+        bookmarks.push(real.clone());
+        assert!(home_dev_signature(&bookmarks).is_empty());
+        bookmarks.insert(0, real);
+        assert!(home_dev_signature(&bookmarks).contains("home-dev-signature"));
+        let ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks,
+            history: vec![],
+        };
+        let home = render("low://home", &ctx);
+        let list_end = home.find("</ul>").unwrap();
+        let signature = home.find(r#"id="home-dev-signature""#).unwrap();
+        let section_end = home.find("</section>").unwrap();
+        assert!(list_end < signature && signature < section_end);
+        assert!(home.contains("greetingForHour"));
+        assert!(!render("low://about", &ctx).contains("greetingForHour"));
+        assert!(!render("low://about", &ctx).contains(r#"id="home-greeting""#));
+    }
+
+    #[test]
+    fn profile_controls_use_local_modal_and_existing_actions() {
+        let controls = profile_controls();
+        assert!(
+            controls.contains(r#"aria-haspopup="dialog" aria-controls="profile-create-dialog""#)
+        );
+        assert!(controls.contains(r#"<dialog id="profile-create-dialog""#));
+        assert!(controls.contains(r#"aria-labelledby="profile-create-title""#));
+        assert!(controls.contains(r#"for="profile-create-name""#));
+        assert!(controls.contains(r#"required maxlength="32""#));
+        assert!(controls.contains(r#"method="dialog""#));
+        assert!(controls.contains("send({ cmd: 'create-profile', value })"));
+        assert!(!controls.contains("value:this.profile.value.trim()"));
+        assert!(controls.contains("cmd:'open-profile'"));
+        assert!(controls.contains("cmd:'open-temporary-profile'"));
+        assert!(!controls.contains(r#"type="password""#));
+    }
+
     #[test]
     fn light_theme_is_applied_to_internal_pages_and_settings() {
         let ctx = PageCtx {

@@ -43,7 +43,7 @@ jobs:
           node-version: '22'
       - name: Validate local personalization
         working-directory: low-browser-rs
-        run: node --test tools/appearance.test.cjs
+        run: node --test tools/appearance.test.cjs tools/home-personalization.test.cjs
       - name: Test workspace
         id: workspace
         working-directory: low-browser-rs
@@ -80,12 +80,12 @@ jobs:
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
-        run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+        run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1 --nocapture
       - name: Native WebView2 bookmark import UI
         if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
-        run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+        run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1 --nocapture
       - name: Native Linux adaptive energy
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs

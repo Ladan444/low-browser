@@ -55,6 +55,12 @@ input[type=checkbox], input[type=range] { accent-color:var(--accent); }
 .hero svg { display:block; width:100%; height:auto; }
 .session,.stats { font-size:11px; color:var(--muted); }
 .session i { display:inline-block; background:var(--fg); width:6px; height:6px; border-radius:50%; }
+.home-greeting-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin-top:10px; min-width:0; }
+.home-greeting-row[hidden],.home-greeting[hidden],.home-dev-signature[hidden] { display:none; }
+.home-greeting { margin:0; color:var(--fg); font-size:13px; overflow-wrap:anywhere; min-width:0; }
+.home-greeting-row button { padding:2px 6px; border-color:var(--line-soft); background:transparent; color:var(--muted); font-size:11px; }
+.home-greeting-row button:hover { color:var(--fg); border-color:var(--focus); }
+.home-dev-signature { color:var(--muted); margin:10px 0 0; font-size:11px; overflow-wrap:anywhere; }
 .quick { display:flex; flex-wrap:wrap; gap:6px 14px; margin:14px 0 24px; }
 .quick a { color:var(--fg); font-size:12px; }
 .page-home section { margin-top:24px; }
@@ -142,6 +148,15 @@ button:disabled:hover { background:var(--panel); border-color:var(--line); }
 .settings-panel .settings-hint { border-left:2px solid var(--line); padding-left:12px; }
 .settings-panel .settings-hint strong { color:var(--fg); }
 .settings-panel .settings-subtitle { color:var(--muted); font-size:12px; }
+.profile-create-dialog { width:min(520px,calc(100% - 24px)); max-width:100%; max-height:calc(100% - 24px); margin:auto; overflow:auto; background:var(--bg); color:var(--fg); border:1px solid var(--line); padding:clamp(16px,4vw,24px); overflow-wrap:anywhere; }
+.profile-create-dialog::backdrop { background:var(--bg); opacity:.82; }
+.profile-create-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; }
+.profile-create-header h3 { font-size:18px; line-height:1.35; margin:0; color:var(--fg); }
+.profile-create-dialog label { display:block; font-weight:600; margin:16px 0 6px; }
+.profile-create-dialog input { display:block; width:100%; min-width:0; color:var(--fg); background:var(--panel); border:1px solid var(--line); font:inherit; padding:9px 10px; }
+.profile-create-dialog input::placeholder { color:var(--muted); opacity:1; }
+.profile-create-actions { margin-top:16px; }
+.profile-create-dialog #profile-create-status { margin-bottom:0; min-height:1em; color:var(--muted); }
 .page-settings footer { margin-top:24px; }
 @media (max-width:680px) {
   .settings-layout { grid-template-columns:minmax(0,1fr); gap:16px; }

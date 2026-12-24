@@ -20,5 +20,6 @@ $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SU
 if ($process.ExitCode) { throw "Compiler installation failed ($($process.ExitCode))." }
 $compiler = Join-Path $compilerFolder 'ISCC.exe'
 if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Pinned ISCC missing after install.' }
-Add-Content -LiteralPath $env:GITHUB_ENV -Value "LOW_ISCC=$compiler" -Encoding utf8
+$compilerHash = (Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash
+Add-Content -LiteralPath $env:GITHUB_ENV -Value @("LOW_ISCC=$compiler", "LOW_ISCC_SHA256=$compilerHash") -Encoding utf8
 Write-Host 'Pinned official compiler validated and installed on ephemeral runner.'

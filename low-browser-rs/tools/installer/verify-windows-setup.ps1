@@ -32,7 +32,18 @@ Set-Content -LiteralPath $portableSentinel -Value 'synthetic portable profile' -
 Set-Content -LiteralPath $foreignSentinel -Value 'unowned folder' -Encoding ascii
 Set-Content -LiteralPath (Join-Path $portable 'portable.txt') -Value '1' -Encoding ascii
 Copy-Item -LiteralPath $binary -Destination (Join-Path $portable 'low-browser.exe')
-$sentinels = @($profileSentinel,$portableSentinel,$foreignSentinel)
+# Representative, valid 0.0.6 state schema v1; synthetic URL and ASCII only.
+$portableData = Join-Path $portable 'data'
+New-Item -ItemType Directory -Path $portableData | Out-Null
+$profileState = Join-Path $profile 'state.json'
+$portableState = Join-Path $portableData 'state.json'
+$oldState = @'
+{"version":1,"settings":{"search":"duckduckgo","homepage":"low://home","block_ads":true,"theme":"dark","ascii_art":{"rows":[" .,:;irsXA25hM#@","@#Mh52AXsri;:,. "]}},"bookmarks":[{"title":"Synthetic profile bookmark","url":"https://fixture.invalid/bookmark"}]}
+'@
+[IO.File]::WriteAllText($profileState, $oldState, [Text.UTF8Encoding]::new($false))
+# Distinct bytes and bookmark ensure a mistaken default/portable copy cannot pass.
+[IO.File]::WriteAllText($portableState, $oldState.Replace('"theme":"dark"','"theme":"light"').Replace('Synthetic profile bookmark','Synthetic portable bookmark'), [Text.UTF8Encoding]::new($false))
+$sentinels = @($profileSentinel,$portableSentinel,$foreignSentinel,$profileState,$portableState)
 $sentinelHashes = @{}
 foreach ($path in $sentinels) { $sentinelHashes[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
 function Assert-Data {
@@ -100,5 +111,5 @@ $appSentinel = Join-Path $destination 'keep-user-file.txt'
 Set-Content -LiteralPath $appSentinel -Value 'not installer-owned' -Encoding ascii
 Remove-TestInstall
 if ((Get-Content -LiteralPath $appSentinel -Raw).Trim() -ne 'not installer-owned') { throw 'Uninstall removed or modified a user-owned file.' }
-Write-Host 'PASS: fresh install, optional shortcuts, reinstall, protected path rejection, CLI and per-user uninstall; synthetic profile and portable data preserved.'
+Write-Host 'PASS: fresh install, optional shortcuts, reinstall, protected path rejection, CLI and per-user uninstall; synthetic 0.0.6 v1 profile/portable state.json and other data preserved byte-for-byte.'
 # No recursive deletion of any path, including the test profile; runner is disposable.
