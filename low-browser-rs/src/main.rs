@@ -14,6 +14,7 @@ mod bookmark_import;
 mod css_extension;
 mod energy;
 mod engine;
+mod home_media;
 mod ipc_policy;
 #[cfg(target_os = "linux")]
 mod linux_meter;
@@ -22,6 +23,7 @@ mod meter;
 mod model;
 mod native_shortcuts;
 mod pages;
+mod password_generator;
 mod password_import;
 mod privacy;
 #[cfg(all(test, any(windows, target_os = "linux")))]

@@ -34,6 +34,7 @@ pub fn render(url: &str, ctx: &PageCtx) -> String {
         "settings" => page_settings(ctx),
         "bookmarks" => page_bookmarks(ctx),
         "history" => page_history(ctx),
+        "player" => page_player(ctx),
         _ => page_not_found(url, ctx),
     }
 }
@@ -61,7 +62,7 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
     format!(
         "<!doctype html>\n<html lang=\"ru\" data-theme=\"{theme}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{custom}\n{css}</style>\n</head>\n<body class=\"page-{crumb}\">\n\
+         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{custom}\n{css}</style>\n</head>\n<body class=\"page-{crumb}{home_class}\">\n\
          <nav class=\"crumb\"><span class=\"prompt\">low:~$</span> low://{crumb}</nav>\n\
          <main>{content}</main>\n\
          <footer>LOW-BROWSER · тихо, локально, без метрик · <a href=\"low://help\">/help</a></footer>\n\
@@ -76,6 +77,7 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
         title = escape(title),
         crumb = escape(crumb),
         content = content,
+        home_class = if crumb == "home" && settings.home_backdrop.is_some() { " home-custom-backdrop" } else { "" },
         theme = settings.effective_theme().as_str(),
         custom = settings.active_palette().map(|palette| palette.css()).unwrap_or_default(),
         palette = THEME_CSS,
@@ -83,7 +85,103 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
     )
 }
 
+/// Exact internal player only; Wry maps low://player on Windows to http://low.player.
+pub fn is_player_url(url: &str) -> bool {
+    matches!(
+        url,
+        "low://player" | "low://player/" | "http://low.player" | "http://low.player/"
+    )
+}
+
+/// The default internal CSP denies all media. Only the exact player may decode
+/// a user-selected Blob; network media, data: audio, frames and connections remain denied.
+pub fn content_security_policy(url: &str) -> &'static str {
+    if is_player_url(url) {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    } else {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+}
+
+// The synthetic silent decoder fixture is compiled only into test binaries
+// and enabled only for the dedicated ignored native test. Release pages use
+// the original script verbatim; they cannot expose the fixture boundary.
+#[cfg(test)]
+static PLAYER_SILENT_FIXTURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn enable_player_silent_fixture(enabled: bool) {
+    PLAYER_SILENT_FIXTURE.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn player_script() -> std::borrow::Cow<'static, str> {
+    let source = include_str!("../assets/player.js");
+    #[cfg(test)]
+    if PLAYER_SILENT_FIXTURE.load(std::sync::atomic::Ordering::SeqCst) {
+        return include_str!("../tools/fixtures/player-silent-native-test-only.js")
+            .replace("/* EXACT_PRODUCTION_PLAYER_SCRIPT */", source)
+            .into();
+    }
+    source.into()
+}
+
+fn page_player(ctx: &PageCtx) -> String {
+    let content = format!(
+        "<style>{}</style><style id=\"playerDynamicPalette\"></style>{}<script>{}</script>",
+        include_str!("../assets/player.css"),
+        include_str!("../assets/player.html"),
+        player_script()
+    );
+    shell("Локальный плеер", "player", content, &ctx.settings)
+}
+
+fn home_greeting(profile: &crate::profiles::ProfileInfo) -> String {
+    // Only the current named local profile contributes a label. Default and
+    // temporary windows use the generic greeting and expose no nickname.
+    let label = if profile.temporary || profile.id == "default" {
+        ""
+    } else {
+        &profile.label
+    };
+    format!(
+        r#"<div id="home-greeting-row" class="home-greeting-row" data-profile="{}" hidden><p id="home-greeting" class="home-greeting"></p><button id="home-greeting-toggle" type="button" aria-controls="home-greeting" aria-expanded="true">Скрыть</button></div>"#,
+        escape(label)
+    )
+}
+
+fn home_dev_signature(bookmarks: &[Bookmark]) -> &'static str {
+    // Match the exact subset rendered below; do not show a signature for an
+    // empty list or a list containing only rejected legacy destinations.
+    if bookmarks
+        .iter()
+        .take(6)
+        .any(|b| crate::ipc_policy::trusted_link(crate::ipc_policy::Source::Internal, &b.url))
+    {
+        r#"<p id="home-dev-signature" class="home-dev-signature" hidden></p>"#
+    } else {
+        ""
+    }
+}
+
+fn home_clock(settings: &Settings) -> (String, String) {
+    if !settings.home_clock {
+        return (String::new(), String::new());
+    }
+    let potato = settings.power.mode == crate::energy::Mode::Potato;
+    (
+        format!(
+            r#"<aside id="home-clock" class="home-clock" aria-label="Локальные часы" data-potato="{potato}" hidden><time id="home-clock-time" class="home-clock-time"></time><div><time id="home-clock-date"></time><small id="home-clock-hint"></small></div></aside>"#
+        ),
+        format!(
+            "<script>{}</script>",
+            include_str!("../assets/home-clock.js")
+        ),
+    )
+}
+
 fn page_home(ctx: &PageCtx) -> String {
+    let profile = crate::profiles::active_info();
     let bookmarks = if ctx.bookmarks.is_empty() {
         "<p class=\"muted\">Закладок пока нет. Нажмите ★ на нужной странице.</p>".to_string()
     } else {
@@ -109,28 +207,66 @@ fn page_home(ctx: &PageCtx) -> String {
                 32,
             )
         });
+    let (clock, clock_script) = home_clock(&ctx.settings);
+    // Generic custom-protocol HTML must never include a note, even in a
+    // hidden element or script. The exact active Home document explicitly
+    // requests its saved text via a separate native-bound IPC.
+    let (note, note_script) = if ctx.settings.home_note.enabled() {
+        (
+            include_str!("../assets/home-note.html"),
+            format!(
+                "<script>{}</script>",
+                include_str!("../assets/home-note.js")
+            ),
+        )
+    } else {
+        ("", String::new())
+    };
+    let backdrop = ctx
+        .settings
+        .home_backdrop
+        .as_ref()
+        .map(|background| {
+            format!(
+                r#"<div class="home-backdrop" style="{}" aria-hidden="true"></div>"#,
+                background.css()
+            )
+        })
+        .unwrap_or_default();
+    let side_graphic = if let Some(animation) = &ctx.settings.home_animation {
+        let (w, h) = animation.size();
+        format!(
+            r#"<figure class="ascii-field home-animation-field"><img id="home-animated-frame" src="{}" width="{w}" height="{h}" alt="" aria-hidden="true"><figcaption><span>LOW / GIF FIELD</span><span>{w} × {h} · {} кадров</span></figcaption></figure>
+        <script id="home-animation-data" type="application/json">{}</script><script>{}</script>"#,
+            animation.first_uri(),
+            animation.frame_count(),
+            animation.frames_json(),
+            include_str!("../assets/home-animation.js")
+        )
+    } else {
+        format!(
+            r#"<figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
+        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure>"#,
+            ratio = 166.2 / cols as f64
+        )
+    };
     let content = format!(
-        r#"<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
-        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div></header>
+        r#"{backdrop}<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
+        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div>{greeting}{clock}</header>
         <form class="promptline" onsubmit="event.preventDefault(); const v=this.q.value.trim(); if(v)send({{cmd:'open',value:v}})">
         <label class="prompt" for="q">low:~$</label>
         <input id="q" name="q" type="text" autocomplete="off" spellcheck="false" placeholder="Поиск, адрес или /команда" autofocus>
         <button type="submit" aria-label="Открыть">↵</button></form>
-        <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a></nav>
-        <section><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}</section>
+        <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a><a href="low://player">Плеер</a></nav>
+        <section id="home-bookmarks"><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}{signature}</section>
         <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b></div></div>
-        <figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
-        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure></div>"#,
+        {side_graphic}</div>{note}
+        <script>{personalization}</script>{clock_script}{note_script}"#,
         wordmark = include_str!("../assets/wordmark.svg"),
-        portal = portal,
-        cols = cols,
-        rows = rows,
-        ratio = 166.2 / cols as f64,
-        session = escape(&format!(
-            "{} · {}",
-            ctx.session,
-            crate::profiles::active_info().label
-        )),
+        session = escape(&format!("{} · {}", ctx.session, profile.label)),
+        greeting = home_greeting(&profile),
+        signature = home_dev_signature(&ctx.bookmarks),
+        personalization = include_str!("../assets/home-personalization.js"),
         search = escape(&ctx.settings.search),
         n = ctx.bookmarks.len(),
         tabs = ctx.tab_count,
@@ -167,6 +303,7 @@ fn page_help(ctx: &PageCtx) -> String {
            <tr><td>/settings</td><td>Настройки</td></tr>\n\
            <tr><td>/bookmarks</td><td>Закладки</td></tr>\n\
            <tr><td>/history</td><td>История текущего сеанса</td></tr>\n\
+           <tr><td>/player</td><td>Локальный аудиоплеер (выберите файл)</td></tr>\n\
            <tr><td>/save</td><td>Добавить / убрать текущую страницу из закладок</td></tr>\n\
            <tr><td>/clear</td><td>Очистить историю сеанса</td></tr>\n\
            <tr><td>/open &lt;адрес&gt;</td><td>Открыть адрес или домен</td></tr>\n\
@@ -211,16 +348,59 @@ fn profile_controls() -> String {
     }
     format!(
         r#"<h2>ЛОКАЛЬНЫЕ ПРОФИЛИ</h2>
-      <p>Текущее окно: <b>{current}</b>. В каждом профиле собственные настройки, закладки и сессии сайтов. Профили открываются одновременно в отдельных окнах.</p>
+      <p>Текущий профиль: <b>{current}</b>. Настройки, закладки и сессии изолированы; профили открываются в отдельных окнах.</p>
       <div class="choices" aria-label="Локальные профили">{list}</div>
-      <form class="rowline" onsubmit="event.preventDefault();send({{cmd:'create-profile',value:this.profile.value.trim()}})">
-        <input name="profile" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{{0,31}}" placeholder="Например, work" aria-label="Имя нового профиля" autocomplete="off" spellcheck="false">
-        <button type="submit">[ СОЗДАТЬ ПРОФИЛЬ ]</button>
-      </form>
-      <p class="muted">1–32 строчных латинских букв, цифр, дефисов или подчёркиваний. Нет удалённой регистрации или синхронизации. Обновлятор Windows доступен в основном профиле; перед обновлением закройте остальные окна.</p>
-      <div class="choices"><button onclick="send({{cmd:'open-temporary-profile'}})">[ ВРЕМЕННОЕ ОКНО ]</button></div>
-      <p class="muted">Временное окно хранит настройки и закладки только в памяти, а данные сайтов — в отдельной временной папке. LOW попытается удалить её при закрытии и повторит очистку после сбоя. Это не гарантирует удаление всех следов на устройстве.</p>"#,
-        current = escape(&current.label)
+      {create_dialog}<script>{create_script}</script>
+      <div class="choices"><button onclick="send({{cmd:'open-temporary-profile'}})">Открыть временное окно</button></div>
+      <p class="muted">Настройки и закладки временного окна остаются в памяти, данные сайтов — в отдельной папке. LOW удаляет её при закрытии или повторяет очистку после сбоя; отсутствие всех следов не гарантируется.</p>"#,
+        current = escape(&current.label),
+        create_dialog = include_str!("../assets/profile-create-dialog.html"),
+        create_script = include_str!("../assets/profile-create-dialog.js")
+    )
+}
+
+fn home_media_controls(settings: &Settings) -> String {
+    let backdrop = match &settings.home_backdrop {
+        Some(media) => {
+            if let Some(image) = media.image_data() {
+                format!(
+                    r#"<div class="home-media-preview"><img src="{image}" alt="Текущий локальный фон"><span>Локальный фон</span></div>"#
+                )
+            } else {
+                format!(
+                    r#"<div class="home-media-preview"><span class="home-color-sample" style="{}" aria-hidden="true"></span><span>Цвет фона</span></div>"#,
+                    media.css()
+                )
+            }
+        }
+        None => r#"<p class="muted">Фон темы DITHER NOIR.</p>"#.into(),
+    };
+    let animation = match &settings.home_animation {
+        Some(media) => {
+            let (w, h) = media.size();
+            format!(
+                r#"<div class="home-media-preview"><img src="{}" alt="Первый кадр локального GIF"><span>{w} × {h} · {} кадров (предпросмотр без движения)</span></div>"#,
+                media.first_uri(),
+                media.frame_count()
+            )
+        }
+        None => r#"<p class="muted">Используется ASCII-портал.</p>"#.into(),
+    };
+    let html = include_str!("../assets/home-media-settings.html")
+        .replace("__LOW_BACKDROP_PREVIEW__", &backdrop)
+        .replace(
+            "__LOW_CURRENT_COLOR__",
+            settings
+                .home_backdrop
+                .as_ref()
+                .and_then(|b| b.color())
+                .unwrap_or("#333333"),
+        )
+        .replace("__LOW_ANIMATION_PREVIEW__", &animation);
+    format!(
+        "{}<script>{}</script>",
+        html,
+        include_str!("../assets/home-media-settings.js")
     )
 }
 
@@ -256,16 +436,11 @@ fn page_settings(ctx: &PageCtx) -> String {
         ));
     }
     // Only validated palette/ASCII fields are embedded, never raw image data or user HTML.
-    let appearance = format!(
-        r#"{}<script id="appearanceState" type="application/json">{}</script><script>{}</script>"#,
-        include_str!("../assets/appearance.html"),
-        serde_json::json!({
-            "theme": s.effective_theme().as_str(),
-            "palette": s.custom_palette.as_ref().filter(|p| p.valid()),
-            "ascii": s.ascii_art.as_ref().filter(|a| a.valid()).map(|a| &a.rows),
-        }),
-        include_str!("../assets/appearance.js"),
-    );
+    let appearance_state = serde_json::json!({
+        "theme": s.effective_theme().as_str(),
+        "palette": s.custom_palette.as_ref().filter(|p| p.valid()),
+        "ascii": s.ascii_art.as_ref().filter(|a| a.valid()).map(|a| &a.rows),
+    });
     let bookmark_import = format!(
         "{}<script>{}</script>",
         include_str!("../assets/bookmark-import.html"),
@@ -296,22 +471,20 @@ fn page_settings(ctx: &PageCtx) -> String {
     );
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
-    let content = format!(
-        "<h1>Настройки</h1>\n\
-         <p class=\"lead\">Настройки относятся к текущему локальному профилю на этом устройстве.</p>\n\
-         {profiles}\n\
-         <h2>ОФОРМЛЕНИЕ / DITHER NOIR</h2>\n\
-         <div class=\"choices\" aria-label=\"Тема браузера\">{themes}</div>\n\
-         <p class=\"muted\">Тема меняет только интерфейс LOW и внутренние страницы, не содержимое сайтов.</p>\n\
-         {appearance}\n\
-         <h2>ПАНЕЛЬ ВКЛАДОК</h2>
-         <div class=\"choices\" id=\"edges\"><button data-edge=\"top\">Сверху</button><button data-edge=\"bottom\">Снизу</button><button data-edge=\"left\">Слева</button><button data-edge=\"right\">Справа</button></div>
-         <label class=\"compact-option\"><input type=\"checkbox\" id=\"compact\"> Компактная боковая панель с раскрытием при наведении</label>
-         <label class=\"width-field\">Ширина горизонтальных вкладок <output id=\"tab-size\"></output>
-            <input id=\"tab-width\" type=\"range\" min=\"112\" max=\"340\" step=\"2\">
+    let tab_layout = format!(
+        r#"<h2>ПАНЕЛЬ ВКЛАДОК</h2>
+         <div class="choices" id="edges"><button data-edge="top">Сверху</button><button data-edge="bottom">Снизу</button><button data-edge="left">Слева</button><button data-edge="right">Справа</button></div>
+         <label class="compact-option"><input type="checkbox" id="compact"> Компактная боковая панель с раскрытием при наведении</label>
+         <label class="width-field">Ширина горизонтальных вкладок <output id="tab-size"></output>
+            <input id="tab-width" type="range" min="112" max="340" step="2">
          </label>
-         <p class=\"muted\">Тяните внутренний край боковой панели, чтобы изменить её ширину. Двойной щелчок вернёт исходный размер.</p>
+         <p class="muted">Тяните внутренний край боковой панели, чтобы изменить её ширину. Двойной щелчок вернёт исходный размер.</p>
+         <label class="compact-option"><input type="checkbox" id="bookmark-bar-setting" {bookmark_bar}> Показывать панель закладок</label>
+         <p class="muted">Первые 24 доступные закладки текущего профиля. Остальные — в разделе «Все закладки».</p>
          <script>
+         const bookmarkBarBox=document.getElementById('bookmark-bar-setting');
+         window.lowBookmarkBar=value=>{{bookmarkBarBox.checked=value;}};
+         bookmarkBarBox.onchange=()=>{{send({{cmd:'set-bookmark-bar',value:bookmarkBarBox.checked}});}};
          const layout={layout}, box=document.getElementById('compact');
          const range=document.getElementById('tab-width'), size=document.getElementById('tab-size');
          window.lowLayout=next=>{{ Object.assign(layout,next); renderLayout(); }};
@@ -331,39 +504,107 @@ fn page_settings(ctx: &PageCtx) -> String {
          function saveLayout(){{renderLayout();send({{cmd:'tab-layout',value:layout}})}}
          box.onchange=()=>{{layout.compact=box.checked;saveLayout()}};
          renderLayout();
-         </script>
-         <h2>[ ПОИСК ПО УМОЛЧАНИЮ ]</h2>\n<div class=\"choices\">{engines}</div>\n\
-         <h2>[ ДОМАШНЯЯ СТРАНИЦА ]</h2>\n\
-         <form onsubmit=\"event.preventDefault(); send({{cmd:'set-homepage', value:this.home.value}}); return false;\" class=\"rowline\">\n  \
-           <input name=\"home\" type=\"text\" value=\"{home}\" spellcheck=\"false\" aria-label=\"Домашняя страница\">\n  \
-           <button type=\"submit\">[ СОХРАНИТЬ ]</button>\n</form>\n\
-         <p class=\"muted\">Например <b>low://home</b> или <b>https://example.com</b>.</p>\n\
-         <h2>[ БЛОКИРОВКА РЕКЛАМЫ ]</h2>\n\
-         <p>Диагностика: {list} доменов в активном словаре (встроенный и пользовательский). Пользовательский файл: <code>blocklist.txt</code> в каталоге данных. \
-         Рекламные блоки скрываются автоматически и до загрузки страницы (насколько это позволяет системный движок).</p>\n\
-         <div class=\"choices\"><button class=\"choice{active}\" onclick=\"send({{cmd:'set-block-ads', value:'{next}'}})\">БЛОКИРОВКА: {state}</button></div>\n\
-         {bookmark_import}\n\
-         {css_extension}\n\
-         {zapret_info}\n\
-         <h2>[ ДАННЫЕ ]</h2>\n\
-         <div class=\"choices\">\n  \
-           <button onclick=\"send({{cmd:'clear-history'}})\">ОЧИСТИТЬ ИСТОРИЮ</button>\n  \
-           <button class=\"danger\" onclick=\"send({{cmd:'clear-bookmarks'}})\">УДАЛИТЬ ВСЕ ЗАКЛАДКИ</button>\n  \
-           <button class=\"danger\" onclick=\"send({{cmd:'clear-browsing-data'}})\">ОЧИСТИТЬ КУКИ И КЭШ</button>\n\
-         </div>\n\
-         <p class=\"muted small\">файл состояния: state.json в папке текущего постоянного профиля (см. about)</p>",
-        profiles = profile_controls(),
-        bookmark_import = bookmark_import,
-        css_extension = css_extension,
-        zapret_info = zapret_info,
-        engines = engine_html,
-        themes = theme_html,
-        appearance = appearance,
-        home = escape(&s.homepage),
-        list = ctx.blocklist_size,
-        active = if s.block_ads { " active" } else { "" },
-        next = block_cmd,
-        state = block_label
+         </script>"#,
+        bookmark_bar = if s.bookmark_bar { "checked" } else { "" },
+    );
+    let profiles = profile_controls();
+    let appearance = format!(
+        r#"<div class="settings-group"><h2>ТЕМА БРАУЗЕРА</h2>
+        <div class="choices" aria-label="Тема браузера">{theme_html}</div>
+        <p class="muted">Только интерфейс LOW и внутренние страницы, не сайты.</p></div>
+        <div class="settings-group">{tab_layout}</div>
+        <div class="settings-group">{}</div>"#,
+        include_str!("../assets/appearance.html"),
+    );
+    let home = format!(
+        r#"<div class="settings-group"><h2>АДРЕС НАЧАЛЬНОЙ СТРАНИЦЫ</h2>
+        <form onsubmit="event.preventDefault(); send({{cmd:'set-homepage', value:this.home.value}}); return false;" class="rowline">
+          <input name="home" type="text" value="{}" spellcheck="false" aria-label="Домашняя страница">
+          <button type="submit">Сохранить</button>
+        </form><p class="muted">Например <b>low://home</b> или <b>https://example.com</b>.</p></div>
+        <div class="settings-group"><h2>ПОИСК ПО УМОЛЧАНИЮ</h2><div class="choices">{engine_html}</div></div>
+        <div class="settings-group"><h2>ЛОКАЛЬНЫЕ ВИДЖЕТЫ</h2>
+          <label class="compact-option"><input type="checkbox" id="home-clock-setting" {clock_checked}> Часы и дата</label>
+          <p class="muted">Часы устройства, без сети и геолокации. Обновляются раз в минуту только на активной странице. Full Potato и уменьшенное движение показывают снимок времени.</p>
+          <script>const homeClockBox=document.getElementById('home-clock-setting');window.lowHomeClockSetting=value=>{{homeClockBox.checked=value;}};homeClockBox.onchange=()=>send({{cmd:'set-home-clock',value:homeClockBox.checked}});</script>
+          <label class="compact-option"><input type="checkbox" id="home-note-setting" {note_checked}> Локальная заметка</label>
+          <p class="muted">До 2048 байт простого текста. Явное открытие, сохранение и очистка на домашней странице. Выключение скрывает заметку, но не удаляет её. Текст хранится в открытом виде, не для паролей; во временном окне только в памяти.</p>
+          <script>const homeNoteBox=document.getElementById('home-note-setting');window.lowHomeNoteSetting=value=>{{homeNoteBox.checked=value;}};homeNoteBox.onchange=e=>{{if(e.isTrusted)send({{cmd:'set-home-note-enabled',value:homeNoteBox.checked}});}};</script>
+        </div><div class="settings-group">{}</div><div class="settings-group">{}</div>"#,
+        escape(&s.homepage),
+        include_str!("../assets/ascii-editor.html"),
+        home_media_controls(s),
+        clock_checked = if s.home_clock { "checked" } else { "" },
+        note_checked = if s.home_note.enabled() { "checked" } else { "" },
+    );
+    let passwords = r#"<div class="settings-group"><h2>ЛОКАЛЬНЫЕ ПАРОЛИ</h2>
+      <p class="settings-hint"><strong>Откройте замок в верхней панели браузера.</strong> Там находятся сохранённые пароли текущего профиля, генератор, ручное добавление и CSV-импорт. Пароли хранятся через Windows Credential Manager или Linux Secret Service. Временный профиль или недоступное системное хранилище отключают эту функцию.</p>
+      </div><div class="settings-group"><h2>ДАННЫЕ ТЕКУЩЕГО ПРОФИЛЯ</h2>
+      <div class="choices"><button onclick="send({cmd:'clear-history'})">Очистить историю</button>
+      <button class="danger" onclick="send({cmd:'clear-bookmarks'})">Удалить все закладки</button>
+      <button class="danger" onclick="send({cmd:'clear-browsing-data'})">Очистить куки и кэш</button></div>
+      <p class="muted">Настройки и закладки постоянного профиля хранятся в state.json; данные сайтов находятся отдельно в системном движке.</p></div>"#;
+    let imports = format!(
+        r#"{bookmark_import}
+      <div class="settings-group"><h2>ИМПОРТ ПАРОЛЕЙ</h2><p class="settings-hint">Откройте замок в верхней панели и выберите CSV из Chrome/Firefox. Предпросмотр показывает только количество записей; сохранение после подтверждения. Исходный CSV содержит открытые пароли: удалите его самостоятельно после успешного импорта.</p>
+      <p class="muted">Облачная синхронизация, OAuth, история и cookie не импортируются.</p></div>"#
+    );
+    let privacy = format!(
+        r#"<div class="settings-group"><h2>БЛОКИРОВКА РЕКЛАМЫ</h2>
+      <p>Диагностика: {} доменов в активном словаре (встроенный и пользовательский). Пользовательский файл: <code>blocklist.txt</code> в каталоге данных.</p>
+      <p class="muted">Рекламные блоки скрываются автоматически в пределах возможностей системного движка.</p>
+      <div class="choices"><button class="choice{}" onclick="send({{cmd:'set-block-ads', value:'{block_cmd}'}})">Блокировка: {block_label}</button></div>
+      </div>"#,
+        ctx.blocklist_size,
+        if s.block_ads { " active" } else { "" }
+    );
+    let energy = r#"<div class="settings-group"><h2>LOW ADAPTIVE ENERGY POWER</h2>
+      <p class="settings-hint"><strong>Откройте ⚡ рядом со звездой в верхней панели.</strong> Там доступны режимы, измерения, защита вкладок и мягкие ресурсные цели.</p>
+      <p>Windows: Normal, Adaptive и Full Potato, мягкие бюджеты CPU/RAM. Linux: измерение дерева процессов CPU/RSS и выгрузка допустимых фоновых страниц при явном разрешении.</p>
+      <p class="muted">Это не жёсткие лимиты ОС. Защищённые, активные и неизвестные страницы не должны выгружаться автоматически.</p></div>"#;
+    let about = format!(
+        r#"<div class="settings-group"><h2>LOW-BROWSER v{}</h2>
+      <p>Windows x64: кнопка обновления в верхней панели основного профиля. Перед обновлением закройте остальные окна и сделайте резервную копию данных.</p>
+      <p class="muted">На других поддерживаемых платформах используйте официальный релиз. Архивы не имеют независимой цифровой подписи.</p>
+      <p><a href="low://about">О браузере</a> · <a href="low://help">Справка</a> · <a href="https://github.com/Ladan444/low-browser/releases/latest">Официальные релизы</a></p></div>"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    let sections = [
+        ("profiles", "Профили", profiles),
+        ("appearance", "Оформление", appearance),
+        ("home", "Домашняя страница / ASCII", home),
+        ("passwords", "Пароли и данные", passwords.into()),
+        ("import", "Импорт", imports),
+        ("privacy", "Приватность", privacy),
+        ("extensions", "Расширения", css_extension),
+        ("energy", "Энергия", energy.into()),
+        ("flowseal", "Flowseal", zapret_info),
+        ("about", "Обновления / О браузере", about),
+    ];
+    let mut nav = String::new();
+    let mut mobile = String::new();
+    let mut panels = String::new();
+    for (index, (id, label, content)) in sections.into_iter().enumerate() {
+        let first = index == 0;
+        let n = index + 1;
+        nav.push_str(&format!(
+            r#"<button type="button" class="{}" data-settings-target="{id}" aria-controls="settings-{id}"{}><span class="nav-number" aria-hidden="true">{n:02}</span><span>{label}</span></button>"#,
+            if first { "is-current" } else { "" },
+            if first { r#" aria-current="page""# } else { "" },
+        ));
+        mobile.push_str(&format!(r#"<option value="{id}">{label}</option>"#));
+        panels.push_str(&format!(r#"<section class="settings-panel" data-settings-panel="{id}" id="settings-{id}" aria-labelledby="settings-title-{id}"{}><h2 class="settings-title" id="settings-title-{id}">{label}</h2>{content}</section>"#, if first { "" } else { " hidden" }));
+    }
+    let content = format!(
+        r#"<header class="settings-head"><h1>Настройки</h1><p class="lead">Локально · текущий профиль</p></header>
+        <div class="settings-layout">
+          <nav id="settingsNav" class="settings-nav" aria-label="Разделы настроек"><p class="settings-nav-label">LOW / РАЗДЕЛЫ</p>{nav}</nav>
+          <div class="settings-mobile"><label for="settingsSection">Раздел настроек</label><select id="settingsSection">{mobile}</select></div>
+          <div class="settings-content">{panels}</div>
+        </div>
+        <script id="appearanceState" type="application/json">{appearance_state}</script><script>{}</script><script>{}</script>"#,
+        include_str!("../assets/appearance.js"),
+        include_str!("../assets/settings-nav.js"),
     );
     shell("Настройки", "settings", content, &ctx.settings)
 }
@@ -458,6 +699,7 @@ pub fn page_title(url: &str) -> Option<String> {
         "settings" => "Настройки",
         "bookmarks" => "Закладки",
         "history" => "История",
+        "player" => "Локальный плеер",
         _ => return None,
     };
     Some(title.to_string())
@@ -466,6 +708,100 @@ pub fn page_title(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_player_only_allows_blob_media_and_exact_internal_open() {
+        use crate::ipc_policy::{allow, page_source, Source};
+        for (url, windows) in [
+            ("low://player", false),
+            ("low://player/", false),
+            ("http://low.player/", true),
+        ] {
+            assert!(is_player_url(url));
+            assert!(content_security_policy(url).contains("media-src blob:"));
+            assert!(content_security_policy(url).contains("connect-src 'none'"));
+            assert_eq!(page_source(url, windows), Source::Internal);
+            assert!(allow(page_source(url, windows), "open"));
+            for cmd in ["vault", "energy", "set-theme", "player-file", "player-play"] {
+                assert!(!allow(page_source(url, windows), cmd));
+            }
+        }
+        for bad in [
+            "low://settings",
+            "low://player/extra",
+            "low://player?x",
+            "http://low.player.evil/",
+            "https://low.player/",
+            "http://low.player:80/",
+        ] {
+            assert!(!is_player_url(bad));
+            assert!(!content_security_policy(bad).contains("media-src"));
+        }
+        assert_eq!(
+            crate::resolve::normalize_internal("low://player"),
+            "low://player"
+        );
+        assert_eq!(
+            page_title("low://player").as_deref(),
+            Some("Локальный плеер")
+        );
+        assert!(!crate::energy::restorable("low://player"));
+        let ctx = PageCtx {
+            session: "fixture".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let html = render("low://player", &ctx);
+        assert!(html.contains("id=\"playerFile\""));
+        assert!(!html.contains("__lowSilentPlayerFixture"));
+        assert!(!html.contains("synthetic-silent-pcm.wav"));
+        assert!(html.contains("preload=\"metadata\""));
+        assert!(!html.contains("autoplay"));
+        assert!(!html.contains("<audio id=\"playerAudio\" src="));
+    }
+
+    #[test]
+    fn home_media_is_local_and_preserves_ascii_after_reset() {
+        let mut ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings {
+                home_backdrop: Some(
+                    crate::home_media::HomeBackdrop::from_color("#446688").unwrap(),
+                ),
+                home_animation: Some(
+                    crate::home_media::HomeAnimation::from_gif(
+                        &crate::home_media::synthetic_gif_fixture(),
+                    )
+                    .unwrap(),
+                ),
+                ascii_art: Some(crate::appearance::AsciiArt {
+                    rows: vec![" .,:;irsXA25hM#@".into()],
+                }),
+                ..Settings::default()
+            },
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let home = render("low://home", &ctx);
+        assert!(home.contains(r#"class="page-home home-custom-backdrop""#));
+        assert!(home.contains("background-color:#446688"));
+        assert!(home.contains(r#"id="home-animated-frame" src="data:image/png;base64,"#));
+        assert!(!home.contains(r#"<pre class="ascii-portal""#));
+        assert!(home.contains("let allowed = false"));
+        assert!(home.contains(include_str!("../assets/wordmark.svg")));
+        assert!(!render("low://about", &ctx).contains(r#"id="home-animated-frame""#));
+        ctx.settings.home_animation = None;
+        let home = render("low://home", &ctx);
+        assert!(home.contains("16 × 1"));
+        assert!(home.contains(r#"<pre class="ascii-portal""#));
+    }
 
     #[test]
     fn home_keeps_search_and_navigation_below_local_wordmark() {
@@ -492,6 +828,138 @@ mod tests {
         assert!(home.contains(r#"data-theme="dark""#));
         assert!(home.contains(THEME_CSS));
     }
+    #[test]
+    fn home_note_markup_never_contains_saved_text_or_revision() {
+        let mut store = crate::store::Store::in_memory();
+        let mut ctx = PageCtx {
+            session: "fixture".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks: vec![],
+            history: vec![],
+        };
+        assert!(!render("low://home", &ctx).contains(r#"id="home-note""#));
+        assert!(store.set_home_note_enabled(true));
+        let text = r#"SYNTHETIC_NOTE </textarea><script>alert('fixture')</script>"#;
+        assert!(store.save_home_note(0, text).is_ok());
+        // Even a direct caller giving render the *unsanitized* settings
+        // cannot cause the protocol HTML to contain private text or revision.
+        ctx.settings = store.settings().clone();
+        let home = render("low://home", &ctx);
+        assert!(home.contains(r#"id="home-note-text""#));
+        assert!(home.contains(r#"id="home-note-open""#));
+        assert!(!home.contains("SYNTHETIC_NOTE"));
+        assert!(!home.contains("alert('fixture')"));
+        assert!(!home.contains(r#"data-revision=""#));
+        assert!(!render("low://settings", &ctx).contains("SYNTHETIC_NOTE"));
+        assert!(!render("low://about", &ctx).contains(r#"id="home-note-text""#));
+    }
+
+    #[test]
+    fn home_clock_markup_is_opt_in_and_home_only() {
+        let mut ctx = PageCtx {
+            session: "fixture".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let off = render("low://home", &ctx);
+        assert!(!off.contains(r#"id="home-clock""#));
+        assert!(!off.contains("nextMinuteDelay"));
+        assert!(render("low://settings", &ctx).contains(r#"id="home-clock-setting" "#));
+        ctx.settings.home_clock = true;
+        let on = render("low://home", &ctx);
+        assert!(on.contains(r#"id="home-clock""#));
+        assert!(
+            on.contains("greetingForHour")
+                && on.contains("nextMinuteDelay")
+                && on.contains("home-bookmarks")
+                && on.contains("ascii-portal")
+        );
+        assert!(!render("low://about", &ctx).contains("nextMinuteDelay"));
+        assert!(render("low://settings", &ctx).contains(r#"id="home-clock-setting" checked"#));
+        ctx.settings.power.mode = crate::energy::Mode::Potato;
+        assert!(render("low://home", &ctx).contains(r#"data-potato="true""#));
+    }
+
+    #[test]
+    fn home_greeting_escapes_current_named_profile_and_omits_other_labels() {
+        let mut profile = crate::profiles::ProfileInfo {
+            id: "local".into(),
+            label: r#"local"><script>alert(1)</script>"#.into(),
+            temporary: false,
+        };
+        let greeting = home_greeting(&profile);
+        assert!(greeting
+            .contains(r#"data-profile="local&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;""#));
+        assert!(!greeting.contains("<script>"));
+        profile.temporary = true;
+        assert!(home_greeting(&profile).contains(r#"data-profile="""#));
+        assert!(!home_greeting(&profile).contains("alert"));
+        profile.temporary = false;
+        profile.id = "default".into();
+        assert!(home_greeting(&profile).contains(r#"data-profile="""#));
+    }
+
+    #[test]
+    fn home_signature_only_follows_valid_rendered_bookmarks() {
+        assert!(home_dev_signature(&[]).is_empty());
+        let rejected = Bookmark {
+            title: "Not executable".into(),
+            url: "javascript:alert(1)".into(),
+        };
+        let real = Bookmark {
+            title: "Real".into(),
+            url: "https://example.test/".into(),
+        };
+        assert!(home_dev_signature(&[rejected.clone()]).is_empty());
+        let mut bookmarks = vec![rejected; 6];
+        bookmarks.push(real.clone());
+        assert!(home_dev_signature(&bookmarks).is_empty());
+        bookmarks.insert(0, real);
+        assert!(home_dev_signature(&bookmarks).contains("home-dev-signature"));
+        let ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks,
+            history: vec![],
+        };
+        let home = render("low://home", &ctx);
+        let list_end = home.find("</ul>").unwrap();
+        let signature = home.find(r#"id="home-dev-signature""#).unwrap();
+        let section_end = home.find("</section>").unwrap();
+        assert!(list_end < signature && signature < section_end);
+        assert!(home.contains("greetingForHour"));
+        assert!(!render("low://about", &ctx).contains("greetingForHour"));
+        assert!(!render("low://about", &ctx).contains(r#"id="home-greeting""#));
+    }
+
+    #[test]
+    fn profile_controls_use_local_modal_and_existing_actions() {
+        let controls = profile_controls();
+        assert!(
+            controls.contains(r#"aria-haspopup="dialog" aria-controls="profile-create-dialog""#)
+        );
+        assert!(controls.contains(r#"<dialog id="profile-create-dialog""#));
+        assert!(controls.contains(r#"aria-labelledby="profile-create-title""#));
+        assert!(controls.contains(r#"for="profile-create-name""#));
+        assert!(controls.contains(r#"required maxlength="32""#));
+        assert!(controls.contains(r#"method="dialog""#));
+        assert!(controls.contains("send({ cmd: 'create-profile', value })"));
+        assert!(!controls.contains("value:this.profile.value.trim()"));
+        assert!(controls.contains("cmd:'open-profile'"));
+        assert!(controls.contains("cmd:'open-temporary-profile'"));
+        assert!(!controls.contains(r#"type="password""#));
+    }
+
     #[test]
     fn light_theme_is_applied_to_internal_pages_and_settings() {
         let ctx = PageCtx {
