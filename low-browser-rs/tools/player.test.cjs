@@ -64,16 +64,50 @@ test('user selection, explicit play and bounded local file lifecycle',async()=>{
   assert.equal(el('playerPlay').disabled,true);
 });
 
-test('opt-in spectrum stops drawing when hidden, Potato, or reduced motion but never pauses playback',async()=>{
+test('foreground-only playback preserves source and time; Potato and reduced motion stop drawing only while visible',async()=>{
   const f=fixture(),{el}=f;f.visible();await f.select(mp3);el('playerVisual').checked=true;await el('playerVisual').fire('change');
   await el('playerPlay').fire('click');assert.equal(f.contexts.length,1);assert.equal(f.frames.size,1);
   f.step();assert.ok(el('playerSpectrum').textContent.includes('#'));
-  f.visible(false);assert.equal(f.frames.size,0);assert.equal(el('playerAudio').paused,false);
-  f.visible(true,true);assert.equal(f.frames.size,0);assert.equal(el('playerAudio').paused,false);
-  f.visible(true,false);assert.equal(f.frames.size,1);
+  el('playerAudio').currentTime=12;el('playerAudio').duration=120;el('playerAudio').muted=true;el('playerAudio').volume=0;
+  const src=el('playerAudio').src;
+  // Native engines may already have paused the media before visibility arrives.
+  el('playerAudio').pause();await el('playerAudio').fire('pause');
+  assert.match(el('playerStatus').textContent,/Движок поставил звук на паузу/);assert.equal(el('playerPlay').disabled,false);
+  f.visible(false);
+  assert.equal(f.frames.size,0);assert.equal(el('playerAudio').paused,true);
+  assert.equal(el('playerAudio').currentTime,12);assert.equal(el('playerAudio').src,src);assert.deepEqual(f.revoked,[]);
+  assert.equal(el('playerAudio').muted,true);assert.equal(el('playerAudio').volume,0);
+  assert.match(el('playerStatus').textContent,/только в активной вкладке/);assert.equal(el('playerPlay').disabled,true);
+  await el('playerPlay').fire('click');assert.equal(el('playerAudio').paused,true);
+  f.visible(true,true);assert.equal(f.frames.size,0);assert.equal(el('playerAudio').paused,true);
+  assert.match(el('playerStatus').textContent,/продолжить с сохранённой позиции/);assert.equal(el('playerPlay').disabled,false);
+  await el('playerPlay').fire('click');assert.equal(el('playerAudio').paused,false);assert.equal(el('playerAudio').currentTime,12);assert.equal(f.frames.size,0);
+  f.visible(true,false);assert.equal(f.frames.size,1);assert.equal(el('playerAudio').paused,false);
   f.motion.matches=true;f.motion.changed();assert.equal(f.frames.size,0);assert.equal(el('playerAudio').paused,false);
   f.motion.matches=false;f.motion.changed();assert.equal(f.frames.size,1);
   f.document.hidden=true;f.document.handlers.get('visibilitychange')();assert.equal(f.frames.size,0);
-  assert.equal(el('playerAudio').paused,false);
+  assert.equal(el('playerAudio').paused,true);assert.equal(el('playerPlay').disabled,true);assert.equal(el('playerAudio').src,src);
+  f.document.hidden=false;f.document.handlers.get('visibilitychange')();assert.equal(el('playerAudio').paused,true);assert.equal(f.frames.size,0);
+  await el('playerPlay').fire('click');assert.equal(el('playerAudio').paused,false);assert.equal(f.frames.size,1);
   await el('playerClear').fire('click');assert.equal(f.contexts[0].closed,true);assert.equal(f.frames.size,0);
+});
+
+test('visibility cancels pending play and does not overwrite explicit pause, stop, end or error',async()=>{
+  const f=fixture(),{el}=f;f.visible();await f.select(mp3);
+  let finish;const media=el('playerAudio'),originalPlay=media.play;
+  media.play=function(){this.paused=false;this.fire('play');return new Promise(resolve=>{finish=resolve;});};
+  const pending=el('playerPlay').fire('click');assert.equal(el('playerPlay').disabled,true);
+  f.visible(false);assert.equal(media.paused,true);finish();await pending;
+  assert.match(el('playerStatus').textContent,/только в активной вкладке/);
+  f.visible();assert.equal(media.paused,true);assert.match(el('playerStatus').textContent,/продолжить с сохранённой позиции/);
+  // A stale native play event after visibility cancellation is not authorized.
+  media.paused=false;await media.fire('play');assert.equal(media.paused,true);
+  media.play=originalPlay;
+  await el('playerPlay').fire('click');await el('playerPause').fire('click');
+  assert.equal(el('playerStatus').textContent,'Пауза.');f.visible(false);media.paused=false;await media.fire('play');assert.equal(media.paused,true);f.visible();assert.equal(el('playerStatus').textContent,'Пауза.');
+  await el('playerStop').fire('click');f.visible(false);f.visible();assert.equal(el('playerStatus').textContent,'Воспроизведение остановлено.');
+  await el('playerPlay').fire('click');media.ended=true;media.paused=true;await media.fire('ended');
+  f.visible(false);f.visible();assert.equal(el('playerStatus').textContent,'Воспроизведение завершено.');
+  media.error={code:4};await media.fire('error');const error=el('playerStatus').textContent;assert.match(error,/Не удалось открыть/);
+  f.visible(false);f.visible();assert.equal(el('playerStatus').textContent,error);assert.equal(el('playerPlay').disabled,true);
 });

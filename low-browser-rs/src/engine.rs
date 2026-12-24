@@ -2374,8 +2374,8 @@ impl Engine {
         }
     }
 
-    /// Native tab visibility, user budget and the validated palette update the
-    /// local player's drawing policy only. They never pause or restart media.
+    /// Native visibility and budget update the local player's foreground-only
+    /// gate and drawing policy. Showing the page never starts or resumes media.
     fn sync_player_state(&self) {
         if !self.tabs.iter().any(|tab| pages::is_player_url(&tab.url)) {
             return;

@@ -1,4 +1,4 @@
-//! Native routing and drawing-policy acceptance only. Never creates or plays audio.
+//! Native routing, declared foreground policy and muted digital silence decoder acceptance. No audible signal, user files, or external media.
 use super::*;
 use std::{
     sync::mpsc,
@@ -121,18 +121,20 @@ fn media_snapshot(
     }
 }
 
-/// The original continuation gate is NOT weakened: the native UI must report
-/// the expected visibility, still playing and muted. Allow bounded event
-/// delivery, and report actual state/clock if the native engine auto-pauses.
-fn wait_playing_policy(
+/// Foreground-only gate: expected visibility, pause state, muted local source,
+/// and zero volume must agree after bounded native event delivery. Historical
+/// strict hidden-continuation experiment is reproducible at faea33d; it failed
+/// on both native engines, and is not reported as a successful test here.
+fn wait_foreground_policy(
     engine: &mut Engine,
     id: u64,
     phase: &str,
     visible: bool,
     potato: bool,
+    paused: bool,
     rx: &mpsc::Receiver<AppEvent>,
     pump: &mut impl FnMut(),
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let expected_visible = if visible { "true" } else { "false" };
     let expected_potato = if potato { "true" } else { "false" };
@@ -142,21 +144,46 @@ fn wait_playing_policy(
     loop {
         if state["visible"].as_str() == Some(expected_visible)
             && state["potato"].as_str() == Some(expected_potato)
-            && state["paused"] == false
+            && state["paused"] == paused
             && state["muted"] == true
             && state["localBlob"] == true
             && state["volume"].as_f64() == Some(0.0)
             && state["ended"] == false
+            && state["errorCode"].is_null()
         {
-            eprintln!("silent WAV PCM: {phase} continuation gate passed: {state}");
-            return Ok(());
+            eprintln!("silent WAV PCM: {phase} foreground policy gate passed: {state}");
+            return Ok(state);
         }
         if Instant::now() >= deadline {
-            return Err(format!("native muted playback continuation not established: {phase}; initial={before}, final={state}"));
+            return Err(format!("native foreground-only playback policy not established: {phase}; initial={before}, final={state}"));
         }
         std::thread::sleep(Duration::from_millis(100));
         state = media_snapshot(engine, id, rx, pump);
     }
+}
+
+fn assert_paused_time(
+    engine: &mut Engine,
+    id: u64,
+    phase: &str,
+    previous: f64,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) -> Result<(), String> {
+    pump_for(engine, rx, pump, Duration::from_millis(450));
+    let state = media_snapshot(engine, id, rx, pump);
+    if state["paused"] != true
+        || state["muted"] != true
+        || state["localBlob"] != true
+        || !state["currentTime"]
+            .as_f64()
+            .is_some_and(|t| (t - previous).abs() < 0.15)
+    {
+        return Err(format!(
+            "native foreground-only pause/source/clock changed: {phase}; state={state}"
+        ));
+    }
+    Ok(())
 }
 
 /// Poll real native media state, not promises returned by the test callback.
@@ -312,6 +339,11 @@ fn exercise_silent_codec(
         "silent WAV PCM: state before background transition {}",
         media_snapshot(engine, id, rx, pump)
     );
+    evaluate_player(
+        engine,
+        id,
+        "window.__lowSilentOriginalSrc=document.getElementById('playerAudio').src",
+    );
     let second = engine.spawn_tab("low://player", 1100., 760.).unwrap();
     engine.sync_chrome();
     until(engine, rx, pump, "second empty player tab", |e| {
@@ -325,24 +357,50 @@ fn exercise_silent_codec(
         .unwrap()
         .blocker(engine.active)
         .is_some());
-    wait_playing_policy(
+    let hidden = wait_foreground_policy(
         engine,
         id,
-        "background player not interrupted",
+        "background pauses player",
         false,
         false,
+        true,
         rx,
         pump,
     )?;
-    // Native Full Potato may pause drawing, but cannot discard/pause this local source.
+    let hidden_time = hidden["currentTime"]
+        .as_f64()
+        .ok_or("hidden media clock missing")?;
+    if !js_bool(
+        engine,
+        id,
+        "foreground-only status and source",
+        r#"document.getElementById('playerStatus').textContent.includes('только в активной вкладке')&&document.getElementById('playerPlay').disabled&&document.getElementById('playerAudio').src===window.__lowSilentOriginalSrc"#,
+        rx,
+        pump,
+    ) {
+        return Err("hidden foreground-only status or source identity failed".into());
+    }
+    // Even the explicit test-only handler cannot play while the player is hidden.
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.play()");
+    assert_paused_time(
+        engine,
+        id,
+        "hidden Play rejected and stable clock",
+        hidden_time,
+        rx,
+        pump,
+    )?;
+    // Full Potato changes visualization policy only while visible. Hidden player
+    // is already deliberately paused and its selected source remains alive.
     engine.energy_command(&json!({"action":"open"}));
     engine.energy_command(&json!({"action":"configure","budget":{"mode":"potato","cpu":25,"ram":1024,"discard":true}}));
     engine.sync_chrome();
-    wait_playing_policy(
+    wait_foreground_policy(
         engine,
         id,
-        "Potato background playback policy",
+        "Potato background remains paused",
         false,
+        true,
         true,
         rx,
         pump,
@@ -350,16 +408,97 @@ fn exercise_silent_codec(
     engine.energy_command(&json!({"action":"close"}));
     engine.close_tab(second);
     engine.switch_tab(id);
-    wait_playing_policy(
+    wait_foreground_policy(
         engine,
         id,
-        "same source restored with Full Potato",
+        "same source restored paused with Full Potato",
+        true,
         true,
         true,
         rx,
         pump,
     )?;
-    eprintln!("silent WAV PCM: independent player tabs and native Full Potato preserved active muted media");
+    if !js_bool(
+        engine,
+        id,
+        "foreground manual resume prompt",
+        r#"document.getElementById('playerStatus').textContent.includes('продолжить с сохранённой позиции')&&!document.getElementById('playerPlay').disabled&&document.getElementById('playerAudio').src===window.__lowSilentOriginalSrc"#,
+        rx,
+        pump,
+    ) {
+        return Err("restored source or manual resume prompt missing".into());
+    }
+    assert_paused_time(
+        engine,
+        id,
+        "no automatic resume after return",
+        hidden_time,
+        rx,
+        pump,
+    )?;
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.play()");
+    wait_foreground_policy(
+        engine,
+        id,
+        "manual foreground resume under Full Potato",
+        true,
+        true,
+        false,
+        rx,
+        pump,
+    )?;
+    let threshold = hidden_time + 0.2;
+    js_wait(engine,id,"foreground Full Potato clock advancing",&format!("!document.getElementById('playerAudio').paused&&document.getElementById('playerAudio').muted&&document.getElementById('playerAudio').volume===0&&document.getElementById('playerAudio').currentTime>{threshold}"),rx,pump);
+    // Actual energy overlay is another native hide; returning must not restart.
+    engine.energy_command(&json!({"action":"open"}));
+    engine.sync_chrome();
+    let overlay = wait_foreground_policy(
+        engine,
+        id,
+        "energy overlay pauses visible player",
+        false,
+        true,
+        true,
+        rx,
+        pump,
+    )?;
+    let overlay_time = overlay["currentTime"]
+        .as_f64()
+        .ok_or("overlay media clock missing")?;
+    engine.energy_command(&json!({"action":"close"}));
+    engine.sync_chrome();
+    wait_foreground_policy(
+        engine,
+        id,
+        "energy overlay closed still paused",
+        true,
+        true,
+        true,
+        rx,
+        pump,
+    )?;
+    assert_paused_time(
+        engine,
+        id,
+        "energy overlay no auto-resume",
+        overlay_time,
+        rx,
+        pump,
+    )?;
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.play()");
+    wait_foreground_policy(
+        engine,
+        id,
+        "manual resume after energy overlay",
+        true,
+        true,
+        false,
+        rx,
+        pump,
+    )?;
+    let threshold = overlay_time + 0.2;
+    js_wait(engine,id,"foreground resumed clock advances",&format!("!document.getElementById('playerAudio').paused&&document.getElementById('playerAudio').currentTime>{threshold}"),rx,pump);
+    eprintln!("silent WAV PCM: independent player tabs, background/overlay pause and stable clock, source preservation, no auto-resume, explicit foreground resume under Full Potato verified");
 
     // Stop/clear must revoke the real Blob and reset the production element.
     evaluate_player(engine, id, "window.__lowSilentPlayerFixture.stop()");
@@ -457,7 +596,7 @@ fn exercise_silent_codec(
     js_wait(engine,id,"active muted media before close","!document.getElementById('playerAudio').paused&&document.getElementById('playerAudio').muted&&document.getElementById('playerAudio').currentTime>0.15",rx,pump);
     engine.close_tab(id);
     assert!(!engine.tabs.iter().any(|t| t.id == id));
-    eprintln!("PASS: actual native silent PCM WAV decode, muted clock, seek/pause/resume/stop/Blob clear, isolation, energy and active tab close. No OS picker or audible output proof.");
+    eprintln!("PASS: actual native silent PCM WAV decode, muted foreground clock, seek/pause/resume/stop/Blob clear, background/overlay pause, preserved source/time, no auto-resume, explicit foreground resume, isolation, Full Potato and active tab close. No OS picker or audible output proof.");
     Ok(())
 }
 
@@ -504,7 +643,7 @@ fn exercise(
     let codec_result = if silent_codec {
         let result = exercise_silent_codec(&mut engine, id, root, &rx, &mut pump);
         if let Err(failure) = &result {
-            eprintln!("silent WAV PCM: strict gate FAILED; explicit fixture cleanup before reporting failure: {failure}");
+            eprintln!("silent WAV PCM: foreground gate FAILED; explicit fixture cleanup before reporting failure: {failure}");
             // Avoid unwinding through a live hidden GStreamer media pipeline.
             // Never play or unmute on the failure path; close only our fixture.
             if engine.panel {
