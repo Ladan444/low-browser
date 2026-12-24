@@ -520,12 +520,55 @@ fn assert_home_media(
     // Force Normal explicitly for this isolated fixture. The native document
     // starts static until an active-home authorization is signaled.
     assert!(lock_store(&engine.ctx.store).set_power(crate::energy::Budget::default()));
+    let (settings_instance, settings_document) = engine.active_settings_document().unwrap();
     post(engine, json!({"cmd":"open","value":"low://home"}));
-    until(engine, rx, pump, "active native home media", |e| {
-        e.active_tab().is_some_and(|t| {
-            !t.loading && t.url == "low://home" && t.home_motion == Some((t.document, true))
-        })
-    });
+    // navigate_url changes tab.url and can observe the new native URL before
+    // WebKitGTK has replaced the settings DOM. Require the Started/Finished
+    // generation pair from this same WebView, not an old document's cache.
+    until(
+        engine,
+        rx,
+        pump,
+        "active native home media (new document)",
+        |e| {
+            e.active_tab().is_some_and(|t| {
+                t.instance == settings_instance
+                    && t.document >= settings_document.saturating_add(2)
+                    && !t.loading
+                    && t.url == "low://home"
+                    && t.home_motion == Some((t.document, true))
+            })
+        },
+    );
+    // The native event is not itself proof of a populated DOM. Poll the
+    // exact expected renderer, including the authenticated home location
+    // and installed motion handler. A persistently wrong page still fails,
+    // with diagnostic booleans only (never file/image data or a full URL).
+    let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+    let probe = format!(
+        r#"(() => {{
+        return {{home:location.href==={expected}||location.href==={expected}+'/',
+          complete:document.readyState==='complete',
+          backdrop:!!document.body?.classList.contains('home-custom-backdrop'),
+          gif:!!document.getElementById('home-animated-frame'),
+          ascii:!!document.querySelector('.ascii-portal'),
+          motion:typeof window.lowHomeMotion==='function'}};
+    }})()"#
+    );
+    let expected_dom =
+        json!({"home":true,"complete":true,"backdrop":true,"gif":true,"ascii":false,"motion":true});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let dom = evaluate_active(engine, rx, pump, &probe);
+        if dom == expected_dom {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native home media DOM did not become ready: {dom}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(evaluate_active(engine,rx,pump,
         "document.body.classList.contains('home-custom-backdrop') && !!document.getElementById('home-animated-frame') && !document.querySelector('.ascii-portal')"),
         Value::Bool(true));

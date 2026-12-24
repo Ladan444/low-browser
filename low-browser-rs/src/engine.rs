@@ -2347,6 +2347,13 @@ impl Engine {
             if tab.loading || (!has_animation && tab.home_motion.is_none()) {
                 continue;
             }
+            // An explicit GET can change view.url before Started has reached
+            // this event loop. Do not bind a home-motion permission to the
+            // previous document; the subsequent complete generation retries.
+            #[cfg(any(windows, target_os = "linux"))]
+            if tab.reloadable_document > tab.document {
+                continue;
+            }
             let Some(view) = &tab.view else { continue };
             if view.url().ok().is_some_and(|url| {
                 crate::ipc_policy::page_source(&url, cfg!(windows))
