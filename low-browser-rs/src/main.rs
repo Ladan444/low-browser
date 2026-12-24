@@ -24,6 +24,8 @@ mod resolve;
 mod store;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
+mod vault;
+mod vault_native;
 #[cfg(windows)]
 mod windows_shutdown;
 

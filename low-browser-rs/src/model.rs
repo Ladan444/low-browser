@@ -1,7 +1,7 @@
 //! События, которые приходят в главный event loop приложения.
 
 /// Единый тип пользовательского события для winit и tao.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AppEvent {
     /// Сообщение из JS любого webview (оболочка или страница low://).
     Ipc(u64, String),
@@ -22,4 +22,28 @@ pub enum AppEvent {
     Title(u64, String),
     /// Запрос открыть URL в новой вкладке (window.open, цель _blank).
     NewTab(u64, String),
+}
+
+impl std::fmt::Debug for AppEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never format IPC bodies, page URLs or credential-bearing values.
+        f.write_str(match self {
+            Self::Ipc(..) => "Ipc([redacted])",
+            Self::Chrome(..) => "Chrome([redacted])",
+            Self::Settings(..) => "Settings([redacted])",
+            Self::Page(..) => "Page",
+            Self::Download(..) => "Download",
+            Self::Activity(..) => "Activity",
+            #[cfg(windows)]
+            Self::Meter(..) => "Meter",
+            #[cfg(windows)]
+            Self::Checked(..) => "Checked",
+            #[cfg(windows)]
+            Self::Suspended(..) => "Suspended",
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::Update(..) => "Update",
+            Self::Title(..) => "Title",
+            Self::NewTab(..) => "NewTab",
+        })
+    }
 }

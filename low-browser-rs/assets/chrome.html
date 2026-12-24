@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LOW-BROWSER</title>
 <style>
@@ -121,6 +122,21 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
 #power p,#power .powerRow small{color:var(--muted)}
 #power header{position:sticky;top:-24px;background:var(--base);z-index:2;padding:10px 0}
 #powerNotice:empty{display:none}
+#vault{width:min(650px,calc(100% - 32px));max-height:calc(100% - 30px);overflow:auto;background:var(--base);color:var(--fg);border:1px solid var(--line);padding:24px;user-select:text}
+#vault::backdrop{background:var(--base);opacity:.9}
+#vault header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#vault h2{margin:4px 0 10px}
+#vault p,#vault small{color:var(--muted)}
+#vault label{display:grid;gap:4px;margin:12px 0}
+#vault input,#vault button{border:1px solid var(--line);background:var(--panel);padding:9px;color:var(--fg);min-width:0}
+#vault button:hover,#vault button:focus-visible{border-color:var(--focus)}
+#vaultRows{display:grid;gap:8px;margin:12px 0}
+#vaultRows article{border:1px solid var(--line);padding:8px;display:grid;gap:6px;overflow-wrap:anywhere}
+#vaultRows article div{display:flex;gap:8px;flex-wrap:wrap}
+#vaultReveal{overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--line);padding:10px;user-select:text}
+#vaultStatus{min-height:1em}
+#vaultOpen[hidden],#vaultReveal[hidden]{display:none!important}
+
 #powerMeter[hidden],#budgets[hidden]{display:none}
 
 /* DITHER NOIR: flat surfaces, legible states, no fabricated telemetry. */
@@ -163,6 +179,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     <option value="right-mini">Справа · компактно</option><option value="right">Справа · широко</option>
   </select>
   <button type="button" id="update" hidden>↓</button>
+  <button type="button" class="nav-btn" id="vaultOpen" title="Пароли текущего профиля" aria-label="Пароли текущего профиля" hidden><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="9" width="12" height="9"/><path d="M7 9V5a3 3 0 0 1 6 0v4M10 12v3"/></svg></button>
   <span class="profile-badge" id="profile-badge" title="Основной профиль" aria-label="Основной профиль">Основной</span>
   <button type="button" class="nav-btn" id="settings" title="Настройки" aria-label="Настройки"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M4 5h12M4 10h12M4 15h12"/><path d="M7 3v4m6 1v4m-5 1v4"/></svg></button>
 </form>
@@ -202,6 +219,19 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
   </section>
   <div id="powerRows"></div>
 </dialog>
+<dialog id="vault" aria-labelledby="vaultTitle">
+  <header><div><small>LOW / VAULT</small><h2 id="vaultTitle">Локальные пароли</h2></div><button id="vaultClose" type="button">Закрыть · Esc</button></header>
+  <p>Записи хранятся в системном хранилище текущего профиля. Автозаполнения и синхронизации нет. Пароль можно показать вручную на 10 секунд.</p>
+  <form id="vaultForm" autocomplete="off">
+    <label>Сайт <input name="origin" type="url" required maxlength="1024" placeholder="https://example.com" autocomplete="off" spellcheck="false"></label>
+    <label>Имя пользователя <input name="username" maxlength="512" autocomplete="off" spellcheck="false"></label>
+    <label>Пароль <input name="password" type="password" required maxlength="1024" autocomplete="new-password"></label>
+    <button type="submit">Сохранить</button>
+  </form>
+  <p id="vaultStatus" role="status"></p>
+  <div id="vaultRows" aria-label="Сохранённые записи"></div>
+  <div id="vaultReveal" aria-label="Пароль, открыт на 10 секунд" hidden></div>
+</dialog>
 
 <script>
 (function () {
@@ -215,6 +245,64 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
 
   function send(msg) {
     window.ipc.postMessage(JSON.stringify(msg));
+  }
+
+  const vault=document.getElementById('vault'), vaultForm=document.getElementById('vaultForm');
+  const vaultRows=document.getElementById('vaultRows'), vaultStatus=document.getElementById('vaultStatus');
+  const vaultReveal=document.getElementById('vaultReveal');
+  let vaultTimer;
+  function vaultSend(action, data={}) { send({cmd:'vault',action,...data}); }
+  function hideSecret() {
+    clearTimeout(vaultTimer);vaultReveal.textContent='';vaultReveal.hidden=true;
+    vaultForm.elements.password.value='';
+  }
+  window.lowVaultClear=()=>{hideSecret();vaultRows.replaceChildren();vaultForm.reset();vaultStatus.textContent='';};
+  window.lowVaultStatus=text=>{if(vault.open)vaultStatus.textContent=String(text);};
+  window.lowVaultReveal=secret=>{
+    if(!vault.open || typeof secret!=='string') return;
+    hideSecret();vaultReveal.textContent=secret;vaultReveal.hidden=false;
+    vaultTimer=setTimeout(hideSecret,10000);
+  };
+  window.lowVaultRows=items=>{
+    if(!vault.open || !Array.isArray(items))return;
+    hideSecret();vaultRows.replaceChildren();
+    for(const item of items){
+      const row=document.createElement('article');
+      const name=document.createElement('b');
+      name.textContent=item.available ? item.origin : 'Запись не найдена в системном хранилище';
+      const username=document.createElement('small');username.textContent=item.username || '';
+      const actions=document.createElement('div');
+      if(item.available){
+        const reveal=document.createElement('button');reveal.type='button';reveal.textContent='Показать пароль';
+        reveal.onclick=e=>{if(e.isTrusted){hideSecret();vaultSend('reveal',{id:item.id,origin:item.origin});}};
+        actions.append(reveal);
+      }
+      const del=document.createElement('button');del.type='button';del.textContent='Удалить';
+      del.onclick=e=>{
+        if(e.isTrusted && window.confirm('Удалить эту запись из системного хранилища?')){
+          hideSecret();vaultSend('delete',{id:item.id,origin:item.origin||'',confirmed:true});
+        }
+      };
+      actions.append(del);row.append(name,username,actions);vaultRows.append(row);
+    }
+    if(!items.length){const empty=document.createElement('p');empty.textContent='Записей пока нет.';vaultRows.append(empty);}
+  };
+  document.getElementById('vaultOpen').onclick=e=>{if(e.isTrusted)vaultSend('open');};
+  function closeVault(){window.lowVaultClear();vaultSend('close');}
+  document.getElementById('vaultClose').onclick=e=>{if(e.isTrusted)closeVault();};
+  vault.addEventListener('cancel',e=>{e.preventDefault();closeVault();});
+  vaultForm.addEventListener('submit',e=>{
+    e.preventDefault();if(!e.isTrusted || !vaultForm.reportValidity())return;
+    const values=vaultForm.elements;
+    vaultSend('add',{origin:values.origin.value.trim(),username:values.username.value,password:values.password.value});
+    hideSecret();vaultForm.reset();
+  });
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)hideSecret();});
+  window.addEventListener('blur',hideSecret);
+  function renderVault(state){
+    document.getElementById('vaultOpen').hidden=!state.vaultAvailable;
+    if(state.vaultOpen && !vault.open){vault.showModal();vaultSend('list');}
+    if(!state.vaultOpen && vault.open){window.lowVaultClear();vault.close();}
   }
 
   const body = document.body, picker = document.getElementById('layout');
@@ -490,12 +578,13 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
       place(state);
       renderTabs(state);
       renderPower(state);
+      renderVault(state);
       this.renderAddress(state);
     },
     selectTab: function ({previous, oldBlocker, blocker, ...change}) {
       const state = this.state;
       const old = tabIndex.get(previous), next = tabIndex.get(change.active);
-      if (!state || state.panel || state.active !== previous || !old || !next ||
+      if (!state || (state.panel || state.vaultOpen) || state.active !== previous || !old || !next ||
           !old.node.isConnected || !next.node.isConnected) {
         send({cmd:'chrome-ready'});
         return;
@@ -514,7 +603,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
       addrEl.title = state.url || '';
       starEl.textContent = state.bookmarked ? '★' : '☆';
       starEl.classList.toggle('saved', !!state.bookmarked);
-      if (state.status && !state.panel) showStatus(state.status);
+      if (state.status && !state.panel && !state.vaultOpen) showStatus(state.status);
     },
     focusAddress: function () {
       addrEl.focus();

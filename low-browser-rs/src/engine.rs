@@ -115,6 +115,8 @@ pub struct Engine {
     active: u64,
     next_tab_id: u64,
     panel: bool,
+    vault: Option<crate::vault::Vault>,
+    vault_ready: bool,
     #[cfg(windows)]
     governor: adaptive::Governor,
     #[cfg(windows)]
@@ -134,6 +136,32 @@ impl Drop for Engine {
         // Release all children before the owning native window and profile WebContext.
         self.tabs.clear();
         self.chrome.take();
+    }
+}
+
+fn secure_vault_chrome(view: &wry::WebView) -> bool {
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        // Never allow the native WebView autofill layer to persist the vault
+        // form. If the engine cannot prove those settings, leave vault disabled.
+        unsafe {
+            view.webview()
+                .Settings()
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings4>())
+                .and_then(|settings| {
+                    settings.SetIsPasswordAutosaveEnabled(false)?;
+                    settings.SetIsGeneralAutofillEnabled(false)
+                })
+                .is_ok()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        cfg!(target_os = "linux") // WebKitGTK chrome builder is ephemeral.
     }
 }
 
@@ -316,6 +344,9 @@ pub fn build_chrome_builder<'a>(
     let ipc_proxy = Arc::clone(&ctx.proxy);
     builder
         .with_html(crate::assets::chrome_html())
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_bounds(bounds)
         .with_visible(true)
         .with_clipboard(true)
@@ -382,6 +413,8 @@ impl Engine {
             active: 0,
             next_tab_id: 1,
             panel: false,
+            vault: None,
+            vault_ready: false,
             #[cfg(windows)]
             governor: Default::default(),
             #[cfg(windows)]
@@ -405,6 +438,7 @@ impl Engine {
         let chrome = self
             .spawner
             .spawn_chrome(&self.ctx, rect(0., 0., width, height))?;
+        self.vault_ready = secure_vault_chrome(&chrome);
         self.chrome = Some(chrome);
         self.last_size = (width, height);
         let home = lock_store(&self.ctx.store).settings().homepage.clone();
@@ -577,7 +611,7 @@ impl Engine {
             }
         }
         self.last_size = (width, height);
-        if !self.panel {
+        if !self.panel && self.vault.is_none() {
             self.resize_active();
         }
     }
@@ -698,7 +732,7 @@ impl Engine {
             let home = lock_store(&self.ctx.store).settings().homepage.clone();
             let _ = self.spawn_tab(&home, w, h);
         }
-        if reveal && !self.panel {
+        if reveal && !self.panel && self.vault.is_none() {
             self.resize_active();
             if let Some(view) = self.active_view() {
                 let _ = view.set_visible(true);
@@ -782,7 +816,10 @@ impl Engine {
             AppEvent::Ipc(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
                 self.handle_ipc(&body, false, false)
             }
-            AppEvent::Chrome(body) => self.handle_ipc(&body, true, false),
+            AppEvent::Chrome(body) => {
+                let body = zeroize::Zeroizing::new(body);
+                self.handle_ipc(&body, true, false)
+            }
             AppEvent::Settings(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
                 self.handle_ipc(&body, false, true)
             }
@@ -802,7 +839,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             AppEvent::NewTab(instance, url) => {
-                if self.panel || !self.tabs.iter().any(|t| t.owns(instance)) {
+                if self.panel || self.vault.is_some() || !self.tabs.iter().any(|t| t.owns(instance))
+                {
                     return CommandOutcome::Done;
                 }
                 let (w, h) = self.last_size;
@@ -810,6 +848,90 @@ impl Engine {
                 self.sync_chrome();
                 CommandOutcome::Done
             }
+        }
+    }
+
+    fn vault_send(&self, function: &str, value: &impl serde::Serialize) {
+        if let (Some(chrome), Ok(encoded)) = (&self.chrome, serde_json::to_string(value)) {
+            let encoded = zeroize::Zeroizing::new(encoded);
+            let script =
+                zeroize::Zeroizing::new(format!("window.{function}?.({})", encoded.as_str()));
+            let _ = chrome.evaluate_script(script.as_str());
+        }
+    }
+
+    fn vault_rows(&self) {
+        if let Some(vault) = &self.vault {
+            match vault.list() {
+                Ok(items) => self.vault_send("lowVaultRows", &items),
+                Err(error) => {
+                    self.vault_send("lowVaultRows", &Vec::<crate::vault::Item>::new());
+                    self.vault_send("lowVaultStatus", &error.message());
+                }
+            }
+        }
+    }
+
+    fn vault_command(&mut self, msg: &Value) {
+        let action = msg["action"].as_str().unwrap_or_default();
+        if action == "open" && self.vault.is_none() {
+            if !self.vault_ready {
+                return;
+            }
+            match crate::vault_native::open() {
+                Ok(vault) => {
+                    self.vault = Some(vault);
+                    if let Some(view) = self.active_view() {
+                        let _ = view.set_visible(false);
+                    }
+                    if let Some(chrome) = &self.chrome {
+                        let _ = chrome.focus();
+                    }
+                    self.sync_chrome();
+                }
+                Err(error) => {
+                    self.set_status(error.message().into());
+                    self.sync_chrome();
+                }
+            }
+            return;
+        }
+        if action == "close" && self.vault.take().is_some() {
+            self.vault_send("lowVaultClear", &true);
+            self.resize_active();
+            if let Some(view) = self.active_view() {
+                let _ = view.set_visible(true);
+                let _ = view.focus();
+            }
+            self.sync_chrome();
+            return;
+        }
+        let Some(vault) = &mut self.vault else { return };
+        let text = |key: &str| msg[key].as_str().unwrap_or_default();
+        match action {
+            "list" => self.vault_rows(),
+            "add" => {
+                let result = vault.add(text("origin"), text("username"), text("password"));
+                self.vault_rows();
+                self.vault_send(
+                    "lowVaultStatus",
+                    &result
+                        .map_or_else(|e| e.message(), |_| "Пароль сохранён системным хранилищем."),
+                );
+            }
+            "reveal" => match vault.reveal(text("id"), text("origin")) {
+                Ok(password) => self.vault_send("lowVaultReveal", &password.as_str()),
+                Err(error) => self.vault_send("lowVaultStatus", &error.message()),
+            },
+            "delete" if msg["confirmed"] == true => {
+                let result = vault.delete(text("id"), text("origin"));
+                self.vault_rows();
+                self.vault_send(
+                    "lowVaultStatus",
+                    &result.map_or_else(|e| e.message(), |_| "Запись удалена."),
+                );
+            }
+            _ => (),
         }
     }
 
@@ -962,10 +1084,29 @@ impl Engine {
     }
 
     fn handle_ipc(&mut self, body: &str, chrome: bool, settings: bool) -> CommandOutcome {
-        let Ok(message) = serde_json::from_str::<Value>(body) else {
+        if body.len() > 2 * 1024 * 1024 {
+            return CommandOutcome::Done;
+        }
+        let Ok(mut message) = serde_json::from_str::<Value>(body) else {
             return CommandOutcome::Done;
         };
         let cmd = message.get("cmd").and_then(Value::as_str).unwrap_or("");
+        if cmd == "vault" {
+            if chrome && !self.panel {
+                self.vault_command(&message);
+            }
+            // Wipe known sensitive fields before releasing parsed IPC storage.
+            use zeroize::Zeroize;
+            for key in ["password", "username", "origin"] {
+                if let Some(Value::String(value)) = message.get_mut(key) {
+                    value.zeroize();
+                }
+            }
+            return CommandOutcome::Done;
+        }
+        if self.vault.is_some() && (!chrome || !matches!(cmd, "window" | "chrome-ready")) {
+            return CommandOutcome::Done;
+        }
         if self.panel && (!chrome || !matches!(cmd, "energy" | "window" | "chrome-ready")) {
             return CommandOutcome::Done;
         }
@@ -1408,6 +1549,8 @@ impl Engine {
         "sizes": [NAV, STRIP, RAIL, layout.sidebar_width],
         "frameless": crate::custom_frame(),
         "panel":self.panel,
+        "vaultOpen":self.vault.is_some(),
+        "vaultAvailable":self.vault_ready && !profile.temporary,
         "meter":cfg!(windows),
         "tabs": tabs,
         "active": self.active,
@@ -1440,6 +1583,51 @@ mod energy_webview_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vault_ipc_is_rejected_from_site_and_settings() {
+        struct NoViews;
+        impl ChildSpawner for NoViews {
+            #[cfg(windows)]
+            fn window_action(&self, _: &str) {}
+            #[cfg(windows)]
+            fn maximized(&self) -> bool {
+                false
+            }
+            fn spawn_chrome(&mut self, _: &SpawnCtx, _: Rect) -> wry::Result<wry::WebView> {
+                unreachable!()
+            }
+            fn spawn_tab(
+                &mut self,
+                _: &SpawnCtx,
+                _: u64,
+                _: &str,
+                _: Rect,
+                _: bool,
+            ) -> wry::Result<wry::WebView> {
+                unreachable!()
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = Engine::with_store(
+            Box::new(NoViews),
+            "fixture".into(),
+            Arc::new(|_| {}),
+            Store::in_memory(),
+            root.path(),
+        );
+        engine.vault_ready = true;
+        for settings in [false, true] {
+            for action in ["open", "list", "add", "reveal", "delete"] {
+                let body=serde_json::json!({"cmd":"vault","action":action,"origin":"https://fixture.invalid","username":"synthetic-user","password":"synthetic-secret","confirmed":true}).to_string();
+                let _ = engine.handle_ipc(&body, false, settings);
+                assert!(engine.vault.is_none());
+                assert!(engine.status.is_none());
+            }
+        }
+        let formatted = format!("{:?}", AppEvent::Chrome("synthetic-secret".into()));
+        assert!(!formatted.contains("synthetic-secret"));
+        assert!(!root.path().join("vault-index-v1.json").exists());
+    }
     #[test]
     fn custom_sidebar_width() {
         let layout = TabLayout {
