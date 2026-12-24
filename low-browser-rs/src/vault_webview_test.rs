@@ -107,6 +107,59 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         ),
         Value::Bool(true)
     );
+    // Native IPC and response validation for generated synthetic credentials.
+    // The test observes only booleans and counters, never a generated secret.
+    engine
+        .chrome
+        .as_ref()
+        .unwrap()
+        .evaluate_script(
+            r#"
+        window.fixtureGenerated={count:0,valid:false,error:false};
+        const originalGenerated=window.lowVaultGenerated;
+        window.lowVaultGenerated=data=>{
+            window.fixtureGenerated.count++;
+            window.fixtureGenerated.valid=typeof data.secret==='string' &&
+                data.secret.length===20 && /[a-z]/.test(data.secret) &&
+                /[A-Z]/.test(data.secret) && /[0-9]/.test(data.secret) &&
+                /[^a-zA-Z0-9]/.test(data.secret);
+            window.fixtureGenerated.error=typeof data.error==='string' && data.secret===null;
+            originalGenerated(data);
+        };
+    "#,
+        )
+        .unwrap();
+    let request = json!({"cmd":"vault","action":"generate","request":1,"confirmed":true,"options":{"length":20,"lower":true,"upper":true,"digits":true,"symbols":true}});
+    post(engine.active_view().unwrap(), request.clone());
+    let mut unconfirmed = request.clone();
+    unconfirmed["confirmed"] = Value::Bool(false);
+    post(engine.chrome.as_ref().unwrap(), unconfirmed);
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_chrome(
+            &mut engine,
+            &rx,
+            &mut pump,
+            "window.fixtureGenerated.count===0"
+        ),
+        Value::Bool(true)
+    );
+    post(engine.chrome.as_ref().unwrap(), request.clone());
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_chrome(&mut engine,&rx,&mut pump,"window.fixtureGenerated.count===1 && window.fixtureGenerated.valid && !window.fixtureGenerated.error && document.getElementById('vaultGenerated').hidden && document.getElementById('vaultGenerated').textContent===''"),
+        Value::Bool(true)
+    );
+    assert!(engine.vault.as_ref().unwrap().list().unwrap().is_empty());
+    let mut invalid = request;
+    invalid["request"] = json!(2);
+    invalid["options"]["length"] = json!(129);
+    post(engine.chrome.as_ref().unwrap(), invalid);
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_chrome(&mut engine,&rx,&mut pump,"window.fixtureGenerated.count===2 && !window.fixtureGenerated.valid && window.fixtureGenerated.error"),
+        Value::Bool(true)
+    );
     post(
         engine.chrome.as_ref().unwrap(),
         json!({"cmd":"vault","action":"add","origin":"https://synthetic.invalid/path","username":"fixture-user","password":"fixture-password"}),
@@ -138,7 +191,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     );
     until(&mut engine, &rx, &mut pump, |e| e.vault.is_none());
     drain(&mut engine, &rx, &mut pump);
-    assert_eq!(evaluate_chrome(&mut engine,&rx,&mut pump,"!document.getElementById('vault').open && document.getElementById('vaultReveal').textContent===''"),Value::Bool(true));
+    assert_eq!(evaluate_chrome(&mut engine,&rx,&mut pump,"!document.getElementById('vault').open && document.getElementById('vaultReveal').textContent==='' && document.getElementById('vaultGenerated').textContent==='' && document.getElementById('vaultGenerated').hidden"),Value::Bool(true));
     post(
         engine.chrome.as_ref().unwrap(),
         json!({"cmd":"vault","action":"open"}),

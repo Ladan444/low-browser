@@ -342,7 +342,7 @@ fn page_settings(ctx: &PageCtx) -> String {
         include_str!("../assets/ascii-editor.html"),
     );
     let passwords = r#"<div class="settings-group"><h2>ЛОКАЛЬНЫЕ ПАРОЛИ</h2>
-      <p class="settings-hint"><strong>Откройте замок в верхней панели браузера.</strong> Там находятся сохранённые пароли текущего профиля, ручное добавление и CSV-импорт. Пароли хранятся через Windows Credential Manager или Linux Secret Service. Временный профиль или недоступное системное хранилище отключают эту функцию.</p>
+      <p class="settings-hint"><strong>Откройте замок в верхней панели браузера.</strong> Там находятся сохранённые пароли текущего профиля, генератор, ручное добавление и CSV-импорт. Пароли хранятся через Windows Credential Manager или Linux Secret Service. Временный профиль или недоступное системное хранилище отключают эту функцию.</p>
       </div><div class="settings-group"><h2>ДАННЫЕ ТЕКУЩЕГО ПРОФИЛЯ</h2>
       <div class="choices"><button onclick="send({cmd:'clear-history'})">Очистить историю</button>
       <button class="danger" onclick="send({cmd:'clear-bookmarks'})">Удалить все закладки</button>
