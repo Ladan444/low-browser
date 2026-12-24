@@ -23,7 +23,10 @@ pub fn render(url: &str, ctx: &PageCtx) -> String {
         .trim_matches('/')
         .to_ascii_lowercase();
     match path.as_str() {
-        "energy" if crate::preview_enabled() => crate::energy::preview_for(ctx.settings.theme),
+        "energy" if crate::preview_enabled() => crate::energy::preview_for(
+            ctx.settings.effective_theme(),
+            ctx.settings.active_palette(),
+        ),
         "home" => page_home(ctx),
         "about" => page_about(ctx),
         "help" => page_help(ctx),
@@ -42,11 +45,11 @@ pub fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn shell(title: &str, crumb: &str, content: String, theme: Theme) -> String {
+fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> String {
     format!(
         "<!doctype html>\n<html lang=\"ru\" data-theme=\"{theme}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{css}</style>\n</head>\n<body class=\"page-{crumb}\">\n\
+         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{custom}\n{css}</style>\n</head>\n<body class=\"page-{crumb}\">\n\
          <nav class=\"crumb\"><span class=\"prompt\">low:~$</span> low://{crumb}</nav>\n\
          <main>{content}</main>\n\
          <footer>LOW-BROWSER · тихо, локально, без метрик · <a href=\"low://help\">/help</a></footer>\n\
@@ -61,7 +64,8 @@ fn shell(title: &str, crumb: &str, content: String, theme: Theme) -> String {
         title = escape(title),
         crumb = escape(crumb),
         content = content,
-        theme = theme.as_str(),
+        theme = settings.effective_theme().as_str(),
+        custom = settings.active_palette().map(|palette| palette.css()).unwrap_or_default(),
         palette = THEME_CSS,
         css = INTERNAL_CSS
     )
@@ -82,6 +86,21 @@ fn page_home(ctx: &PageCtx) -> String {
         out.push_str("</ul>");
         out
     };
+    let (portal, cols, rows) = ctx
+        .settings
+        .ascii_art
+        .as_ref()
+        .and_then(|art| {
+            let (cols, rows) = art.size();
+            art.html().map(|html| (html, cols, rows))
+        })
+        .unwrap_or_else(|| {
+            (
+                include_str!("../assets/ascii-portal.html").to_string(),
+                69,
+                32,
+            )
+        });
     let content = format!(
         r#"<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
         <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div></header>
@@ -91,19 +110,21 @@ fn page_home(ctx: &PageCtx) -> String {
         <button type="submit" aria-label="Открыть">↵</button></form>
         <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a></nav>
         <section><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}</section>
-        <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b> · Правила <b>{list}</b></div></div>
-        <figure class="ascii-field"><pre class="ascii-portal" aria-hidden="true">{portal}</pre>
-        <figcaption><span>LOW / ASCII FIELD</span><span>69 × 32</span></figcaption></figure></div>"#,
+        <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b></div></div>
+        <figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
+        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure></div>"#,
         wordmark = include_str!("../assets/wordmark.svg"),
-        portal = include_str!("../assets/ascii-portal.html"),
+        portal = portal,
+        cols = cols,
+        rows = rows,
+        ratio = 166.2 / cols as f64,
         session = escape(&ctx.session),
         search = escape(&ctx.settings.search),
         n = ctx.bookmarks.len(),
         tabs = ctx.tab_count,
-        blocked = ctx.blocked,
-        list = ctx.blocklist_size
+        blocked = ctx.blocked
     );
-    shell("Новая вкладка", "home", content, ctx.settings.theme)
+    shell("Новая вкладка", "home", content, &ctx.settings)
 }
 
 fn page_about(ctx: &PageCtx) -> String {
@@ -119,7 +140,7 @@ fn page_about(ctx: &PageCtx) -> String {
         <p><a href="low://help">Команды</a> · <a href="https://github.com/Ladan444/low-browser">GitHub</a></p>"#,
         env!("CARGO_PKG_VERSION")
     );
-    shell("О браузере", "about", content, ctx.settings.theme)
+    shell("О браузере", "about", content, &ctx.settings)
 }
 
 fn page_help(ctx: &PageCtx) -> String {
@@ -142,7 +163,7 @@ fn page_help(ctx: &PageCtx) -> String {
            <tr><td>/exit</td><td>Завершить сеанс (как Ctrl+Q в терминале)</td></tr>\n\
          </table>\n\
          <p class=\"muted\">Заметка: блокировка действует автоматически — см. <a href=\"low://settings\">/settings</a>. Вкладки, закладки и история видны в адресной строке, ничего не прячем.</p>".to_string();
-    shell("Команды", "help", content, ctx.settings.theme)
+    shell("Команды", "help", content, &ctx.settings)
 }
 
 fn page_keys(ctx: &PageCtx) -> String {
@@ -160,7 +181,7 @@ fn page_keys(ctx: &PageCtx) -> String {
            <tr><td>?</td><td>Справка</td></tr>\n\
          </table>\n\
          <p class=\"muted\">Мышью можно всё — клавиатура лишь короче путь.</p>".to_string();
-    shell("Клавиши", "keys", content, ctx.settings.theme)
+    shell("Клавиши", "keys", content, &ctx.settings)
 }
 
 fn page_settings(ctx: &PageCtx) -> String {
@@ -179,14 +200,32 @@ fn page_settings(ctx: &PageCtx) -> String {
     }
     let layout = serde_json::to_string(&s.layout).expect("serializable tab layout");
     let mut theme_html = String::new();
-    for (theme, label) in [(Theme::Dark, "Тёмная"), (Theme::Light, "Светлая")] {
-        let active = theme == s.theme;
+    for (theme, label) in [
+        (Theme::Dark, "Тёмная"),
+        (Theme::Light, "Светлая"),
+        (Theme::Custom, "Своя тема"),
+    ] {
+        if theme == Theme::Custom && s.custom_palette.is_none() {
+            continue;
+        }
+        let active = theme == s.effective_theme();
         theme_html.push_str(&format!(
             r#"<button class="choice{class}" aria-pressed="{active}" onclick="send({{cmd:'set-theme',value:'{id}'}})">{label}</button>"#,
             class = if active { " active" } else { "" },
             id = theme.as_str(),
         ));
     }
+    // Only validated palette/ASCII fields are embedded, never raw image data or user HTML.
+    let appearance = format!(
+        r#"{}<script id="appearanceState" type="application/json">{}</script><script>{}</script>"#,
+        include_str!("../assets/appearance.html"),
+        serde_json::json!({
+            "theme": s.effective_theme().as_str(),
+            "palette": s.custom_palette.as_ref().filter(|p| p.valid()),
+            "ascii": s.ascii_art.as_ref().filter(|a| a.valid()).map(|a| &a.rows),
+        }),
+        include_str!("../assets/appearance.js"),
+    );
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
     let content = format!(
@@ -195,6 +234,7 @@ fn page_settings(ctx: &PageCtx) -> String {
          <h2>ОФОРМЛЕНИЕ / DITHER NOIR</h2>\n\
          <div class=\"choices\" aria-label=\"Тема браузера\">{themes}</div>\n\
          <p class=\"muted\">Тема меняет только интерфейс LOW и внутренние страницы, не содержимое сайтов.</p>\n\
+         {appearance}\n\
          <h2>ПАНЕЛЬ ВКЛАДОК</h2>
          <div class=\"choices\" id=\"edges\"><button data-edge=\"top\">Сверху</button><button data-edge=\"bottom\">Снизу</button><button data-edge=\"left\">Слева</button><button data-edge=\"right\">Справа</button></div>
          <label class=\"compact-option\"><input type=\"checkbox\" id=\"compact\"> Компактная боковая панель с раскрытием при наведении</label>
@@ -230,7 +270,7 @@ fn page_settings(ctx: &PageCtx) -> String {
            <button type=\"submit\">[ СОХРАНИТЬ ]</button>\n</form>\n\
          <p class=\"muted\">Например <b>low://home</b> или <b>https://example.com</b>.</p>\n\
          <h2>[ БЛОКИРОВКА РЕКЛАМЫ ]</h2>\n\
-         <p>Словарь: {list} доменов + пользовательский <code>blocklist.txt</code> в каталоге данных. \
+         <p>Диагностика: {list} доменов в активном словаре (встроенный и пользовательский). Пользовательский файл: <code>blocklist.txt</code> в каталоге данных. \
          Рекламные блоки скрываются автоматически и до загрузки страницы (насколько это позволяет системный движок).</p>\n\
          <div class=\"choices\"><button class=\"choice{active}\" onclick=\"send({{cmd:'set-block-ads', value:'{next}'}})\">БЛОКИРОВКА: {state}</button></div>\n\
          <h2>[ ДАННЫЕ ]</h2>\n\
@@ -242,13 +282,14 @@ fn page_settings(ctx: &PageCtx) -> String {
          <p class=\"muted small\">файл состояния: каталог данных/low-browser/state.json (см. about)</p>",
         engines = engine_html,
         themes = theme_html,
+        appearance = appearance,
         home = escape(&s.homepage),
         list = ctx.blocklist_size,
         active = if s.block_ads { " active" } else { "" },
         next = block_cmd,
         state = block_label
     );
-    shell("Настройки", "settings", content, ctx.settings.theme)
+    shell("Настройки", "settings", content, &ctx.settings)
 }
 
 fn page_bookmarks(ctx: &PageCtx) -> String {
@@ -274,7 +315,7 @@ fn page_bookmarks(ctx: &PageCtx) -> String {
         }
         content.push_str("</ul>\n<script>document.addEventListener('click', function (e) { var t = e.target.closest('[data-remove]'); if (t) { send({ cmd: 'bookmark-remove', value: t.getAttribute('data-remove') }); } });</script>");
     }
-    shell("Закладки", "bookmarks", content, ctx.settings.theme)
+    shell("Закладки", "bookmarks", content, &ctx.settings)
 }
 
 fn page_history(ctx: &PageCtx) -> String {
@@ -299,7 +340,7 @@ fn page_history(ctx: &PageCtx) -> String {
             "<div class=\"choices\"><button class=\"danger\" onclick=\"send({cmd:'clear-history'})\">ОЧИСТИТЬ ИСТОРИЮ</button></div>",
         );
     }
-    shell("История", "history", content, ctx.settings.theme)
+    shell("История", "history", content, &ctx.settings)
 }
 
 fn page_not_found(url: &str, ctx: &PageCtx) -> String {
@@ -308,7 +349,7 @@ fn page_not_found(url: &str, ctx: &PageCtx) -> String {
         CAT = CAT,
         url = escape(url)
     );
-    shell("404", "404", content, ctx.settings.theme)
+    shell("404", "404", content, &ctx.settings)
 }
 
 fn format_time(secs: u64) -> String {
@@ -370,7 +411,8 @@ mod tests {
         assert!(below.contains(r#"id="q" name="q""#));
         assert!(below.contains("cmd:'open',value:v"));
         assert!(below.contains("low://settings"));
-        assert!(below.contains(r#"class="ascii-portal" aria-hidden="true""#));
+        assert!(below.contains(r#"class="ascii-portal""#));
+        assert!(!home.contains("Правила <b>"));
         assert!(home.contains(r#"data-theme="dark""#));
         assert!(home.contains(THEME_CSS));
     }
@@ -407,5 +449,34 @@ mod tests {
         assert!(home.contains("Test &lt;unsafe&gt;"));
         assert!(home.contains("https://example.org/"));
         assert!(home.contains("69 × 32"));
+    }
+    #[test]
+    fn personal_home_and_settings_use_validated_local_appearance() {
+        let ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 2,
+            blocked: 3,
+            blocklist_size: 54,
+            settings: Settings {
+                theme: Theme::Custom,
+                custom_palette: Some(crate::appearance::Palette::preset(false)),
+                ascii_art: Some(crate::appearance::AsciiArt {
+                    rows: vec![" .,:;irsXA25hM#@".into()],
+                }),
+                ..Settings::default()
+            },
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let home = render("low://home", &ctx);
+        assert!(home.contains(r#"data-theme="custom""#));
+        assert!(home.contains("16 × 1"));
+        assert!(!home.contains("Правила <b>"));
+        assert!(home.contains("Заблокировано <b>3"));
+        let settings = render("low://settings", &ctx);
+        assert!(settings.contains("54 доменов"));
+        assert!(settings.contains("appearanceState"));
+        assert!(settings.contains("set-custom-theme"));
+        assert!(settings.contains("set-ascii-art"));
     }
 }

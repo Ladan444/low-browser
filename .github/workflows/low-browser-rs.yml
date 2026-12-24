@@ -38,6 +38,12 @@ jobs:
       - name: Check formatting
         working-directory: low-browser-rs
         run: cargo fmt --all -- --check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate local personalization
+        working-directory: low-browser-rs
+        run: node --test tools/appearance.test.cjs
       - name: Test workspace
         working-directory: low-browser-rs
         run: cargo test --workspace --locked

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::Rect;
 
+use crate::appearance::{AsciiArt, Palette};
 use crate::model::AppEvent;
 use crate::pages::{self, PageCtx};
 use crate::privacy::{page_init_script, Blocklist};
@@ -1074,23 +1075,37 @@ impl Engine {
                 let theme = match value.as_str() {
                     "dark" => Theme::Dark,
                     "light" => Theme::Light,
+                    "custom" => Theme::Custom,
                     _ => return CommandOutcome::Done,
                 };
                 let saved = lock_store(&self.ctx.store).set_theme(theme);
-                if saved {
-                    // Only trusted internal pages are reloaded. Web content is untouched.
-                    for tab in &self.tabs {
-                        if tab.url.starts_with("low://") {
-                            if let Some(view) = &tab.view {
-                                let _ = view.load_url(&view_url(&tab.url));
-                            }
-                        }
-                    }
-                    self.set_status("[ ok ] тема сохранена".into());
-                } else {
-                    self.set_status("[ error ] не удалось сохранить тему".into());
-                }
-                self.sync_chrome();
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "set-custom-theme" if settings => {
+                let saved = serde_json::from_value::<Palette>(message["value"].clone())
+                    .ok()
+                    .is_some_and(|palette| {
+                        lock_store(&self.ctx.store).set_custom_palette(Some(palette))
+                    });
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "reset-custom-theme" if settings => {
+                let saved = lock_store(&self.ctx.store).set_custom_palette(None);
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "set-ascii-art" if settings => {
+                let saved = serde_json::from_value::<AsciiArt>(message["value"].clone())
+                    .ok()
+                    .is_some_and(|art| lock_store(&self.ctx.store).set_ascii_art(Some(art)));
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "reset-ascii-art" if settings => {
+                let saved = lock_store(&self.ctx.store).set_ascii_art(None);
+                self.appearance_result(saved);
                 CommandOutcome::Done
             }
             "set-search" => {
@@ -1153,6 +1168,23 @@ impl Engine {
             "exit" => CommandOutcome::Exit,
             _ => CommandOutcome::Done,
         }
+    }
+
+    fn appearance_result(&mut self, saved: bool) {
+        if saved {
+            // Reload trusted internal pages only; external content is untouched.
+            for tab in &self.tabs {
+                if tab.url.starts_with("low://") {
+                    if let Some(view) = &tab.view {
+                        let _ = view.load_url(&view_url(&tab.url));
+                    }
+                }
+            }
+            self.set_status("[ ok ] оформление сохранено".into());
+        } else {
+            self.set_status("[ error ] оформление отклонено или не сохранено".into());
+        }
+        self.sync_chrome();
     }
 
     fn reload_internal_if_active(&mut self) {
@@ -1309,14 +1341,15 @@ impl Engine {
         let tab = self.active_tab();
         let url = tab.map_or("", |t| t.url.as_str());
         let title = tab.map_or("", |t| t.title.as_str());
-        let (layout, power, search, theme, bookmarked) = {
+        let (layout, power, search, theme, palette, bookmarked) = {
             let store = lock_store(&self.ctx.store);
             let settings = store.settings();
             (
                 settings.layout.normalized(),
                 settings.power,
                 settings.search.clone(),
-                settings.theme.as_str(),
+                settings.effective_theme().as_str(),
+                settings.active_palette().cloned(),
                 store.is_bookmarked(url),
             )
         };
@@ -1325,6 +1358,7 @@ impl Engine {
         "power":power,
         "layout": layout,
         "theme": theme,
+        "palette": palette,
         "sizes": [NAV, STRIP, RAIL, layout.sidebar_width],
         "frameless": crate::custom_frame(),
         "panel":self.panel,

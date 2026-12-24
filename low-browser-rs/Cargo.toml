@@ -1,6 +1,6 @@
 [package]
 name = "low-browser"
-version = "0.0.5"
+version = "0.0.6"
 description = "Браузер на Rust с терминальным интерфейсом и настраиваемой панелью вкладок"
 authors = ["Ladan444"]
 edition = "2021"
@@ -15,6 +15,7 @@ serde_json = "1"
 dirs = "6"
 url = "2"
 http = "1"
+tempfile = "3"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 winit = "0.30"
@@ -32,7 +33,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "6", default-features = false, features = ["deflate"] }
 sha2 = "0.11"
 semver = "1"
-tempfile = "3"
 self-replace = "1"
 
 [profile.release]

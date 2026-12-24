@@ -8,6 +8,7 @@
 // The packaged desktop binary must not allocate a console on ordinary launch.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod appearance;
 mod assets;
 mod energy;
 mod engine;

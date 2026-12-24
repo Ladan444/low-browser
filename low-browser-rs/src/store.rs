@@ -11,6 +11,7 @@
 //! на Linux). Если рядом с исполняемым файлом лежит `portable.txt`, данные
 //! хранятся в подпапке `data` рядом с ним (портативный режим).
 
+use crate::appearance::{AsciiArt, Palette};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -58,6 +59,7 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
+    Custom,
 }
 
 impl Theme {
@@ -65,6 +67,7 @@ impl Theme {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::Custom => "custom",
         }
     }
 }
@@ -86,8 +89,44 @@ pub struct Settings {
     pub layout: TabLayout,
     #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
+    #[serde(default, deserialize_with = "read_palette")]
+    pub custom_palette: Option<Palette>,
+    #[serde(default, deserialize_with = "read_ascii")]
+    pub ascii_art: Option<AsciiArt>,
     #[serde(default, deserialize_with = "read_budget")]
     pub power: crate::energy::Budget,
+}
+
+fn read_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Palette>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<Palette>(value)
+        .ok()
+        .filter(Palette::valid))
+}
+
+fn read_ascii<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AsciiArt>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<AsciiArt>(value)
+        .ok()
+        .filter(AsciiArt::valid))
+}
+
+impl Settings {
+    pub fn effective_theme(&self) -> Theme {
+        if self.theme == Theme::Custom && self.custom_palette.as_ref().is_none_or(|p| !p.valid()) {
+            Theme::Dark
+        } else {
+            self.theme
+        }
+    }
+
+    pub fn active_palette(&self) -> Option<&Palette> {
+        if self.effective_theme() == Theme::Custom {
+            self.custom_palette.as_ref()
+        } else {
+            None
+        }
+    }
 }
 
 // An incompatible power setting must not make the entire profile unreadable.
@@ -107,6 +146,8 @@ impl Default for Settings {
             block_ads: true,
             layout: TabLayout::default(),
             theme: Theme::default(),
+            custom_palette: None,
+            ascii_art: None,
             power: Default::default(),
         }
     }
@@ -204,12 +245,54 @@ impl Store {
         self.write_snapshot().is_ok()
     }
     pub fn set_theme(&mut self, theme: Theme) -> bool {
+        if theme == Theme::Custom
+            && self
+                .disk
+                .settings
+                .custom_palette
+                .as_ref()
+                .is_none_or(|p| !p.valid())
+        {
+            return false;
+        }
         let old = self.disk.settings.theme;
         self.disk.settings.theme = theme;
         if self.write_snapshot().is_ok() {
             true
         } else {
             self.disk.settings.theme = old;
+            false
+        }
+    }
+
+    pub fn set_custom_palette(&mut self, palette: Option<Palette>) -> bool {
+        if palette.as_ref().is_some_and(|p| !p.valid()) {
+            return false;
+        }
+        let old = self.disk.settings.clone();
+        self.disk.settings.theme = if palette.is_some() {
+            Theme::Custom
+        } else {
+            Theme::Dark
+        };
+        self.disk.settings.custom_palette = palette;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings = old;
+            false
+        }
+    }
+
+    pub fn set_ascii_art(&mut self, art: Option<AsciiArt>) -> bool {
+        if art.as_ref().is_some_and(|a| !a.valid()) {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.disk.settings.ascii_art, art);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.ascii_art = old;
             false
         }
     }
@@ -337,10 +420,16 @@ impl Store {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(&self.disk)?)
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("missing state directory"))?;
+        std::fs::create_dir_all(parent)?;
+        // Write the complete new snapshot before atomically replacing the old one.
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, &self.disk)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
@@ -395,6 +484,56 @@ mod tests {
         let mut store = Store::in_memory();
         assert!(store.set_theme(Theme::Light));
         assert_eq!(store.settings().theme, Theme::Light);
+    }
+
+    #[test]
+    fn appearance_persists_atomically_without_losing_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut store = Store::in_memory();
+        store.path = Some(path.clone());
+        store.toggle_bookmark("fixture", "https://example.org/");
+        let mut palette = Palette::preset(false);
+        palette.accent = "#aaffcc".into();
+        assert!(store.set_custom_palette(Some(palette.clone())));
+        let art = AsciiArt {
+            rows: vec![" .,:;irsXA25hM#@".into()],
+        };
+        assert!(store.set_ascii_art(Some(art.clone())));
+        let disk_before_invalid = std::fs::read(&path).unwrap();
+        let disk: OnDisk = serde_json::from_slice(&disk_before_invalid).unwrap();
+        assert_eq!(disk.settings.effective_theme(), Theme::Custom);
+        assert_eq!(disk.settings.custom_palette, Some(palette));
+        assert_eq!(disk.settings.ascii_art, Some(art));
+        assert_eq!(disk.bookmarks.len(), 1);
+        assert!(!store.set_ascii_art(Some(AsciiArt {
+            rows: vec!["<script>1234".into()]
+        })));
+        assert_eq!(std::fs::read(&path).unwrap(), disk_before_invalid);
+        assert!(store.set_theme(Theme::Light));
+        assert!(store.settings().custom_palette.is_some());
+        assert!(store.set_theme(Theme::Custom));
+        assert!(store.set_custom_palette(None));
+        assert!(store.set_ascii_art(None));
+        let disk: OnDisk = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk.settings.effective_theme(), Theme::Dark);
+        assert!(disk.settings.custom_palette.is_none());
+        assert!(disk.settings.ascii_art.is_none());
+        assert_eq!(disk.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn malformed_appearance_falls_back_without_erasing_other_state() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["search"] = "brave".into();
+        value["theme"] = "custom".into();
+        value["custom_palette"] = serde_json::json!({"version":1,"css":"<script>"});
+        value["ascii_art"] = serde_json::json!({"rows":["<script>1234"]});
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.effective_theme(), Theme::Dark);
+        assert_eq!(settings.search, "brave");
+        assert!(settings.custom_palette.is_none());
+        assert!(settings.ascii_art.is_none());
     }
 
     #[test]

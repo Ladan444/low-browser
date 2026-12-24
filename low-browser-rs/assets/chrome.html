@@ -135,7 +135,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
  #modes span{border:1px solid transparent}
  #modes input:checked+span{border-color:var(--focus)}
  #layout{background-color:transparent}
-:root[data-theme=light] #layout{filter:brightness(.5)}
+:root[data-theme=light] #layout,:root[data-custom-light=true] #layout{filter:brightness(.5)}
 @media(max-width:540px){#power{padding:14px}#power header{top:-14px}#power header,.powerRow{flex-wrap:wrap}#budgets{grid-template-columns:1fr 1fr}#savePower{grid-column:1/-1}#modes{flex-wrap:wrap}}
 </style>
 </head>
@@ -445,11 +445,40 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     tabsEl.setAttribute('aria-orientation',side?'vertical':'horizontal');
   }
 
+  let lastThemeKey=null;
+  function applyTheme(state) {
+    const root=document.documentElement;
+    const p=state.palette;
+    const paletteKeys=['background','surface','text','muted','accent','border'];
+    const isCustom=state.theme==='custom' && p && p.version===1 &&
+      paletteKeys.every(key=>typeof p[key]==='string' && /^#[0-9a-f]{6}$/i.test(p[key]));
+    const key=isCustom?JSON.stringify(p):(state.theme==='light'?'light':'dark');
+    if(key===lastThemeKey)return;
+    lastThemeKey=key;
+    const tokens={
+      bg:'background',panel:'surface',raised:'surface',line:'border','line-soft':'border',
+      fg:'text',muted:'muted',accent:'accent',focus:'text',selected:'surface','selected-fg':'text',
+      inverse:'background','inverse-bg':'text',danger:'text'
+    };
+    for(const [name,key] of Object.entries(tokens)){
+      if(isCustom)root.style.setProperty('--'+name,p[key]);
+      else root.style.removeProperty('--'+name);
+    }
+    root.dataset.theme=isCustom?'custom':state.theme==='light'?'light':'dark';
+    if(isCustom){
+      const c=[1,3,5].map(i=>parseInt(p.background.slice(i,i+2),16)/255)
+        .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+      const light=.2126*c[0]+.7152*c[1]+.0722*c[2]>.18;
+      root.style.colorScheme=light?'light':'dark';
+      root.dataset.customLight=String(light);
+    }else{root.style.removeProperty('color-scheme');delete root.dataset.customLight;}
+  }
+
   window.__low = {
     state: null,
     update: function (state) {
       this.state = state;
-      document.documentElement.dataset.theme = state.theme === "light" ? "light" : "dark";
+      applyTheme(state);
       place(state);
       renderTabs(state);
       renderPower(state);
