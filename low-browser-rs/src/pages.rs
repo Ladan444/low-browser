@@ -1,8 +1,8 @@
 //! Внутренние страницы low://… — статический HTML без JS-зависимостей.
 //! Отдаются по кастомному протоколу `low`, см. engine::build_protocol_handler.
 
-use crate::assets::INTERNAL_CSS;
-use crate::store::{Bookmark, HistoryEntry, Settings};
+use crate::assets::{INTERNAL_CSS, THEME_CSS};
+use crate::store::{Bookmark, HistoryEntry, Settings, Theme};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CAT: &str = "      /\\_/\\\n     ( o.o )    ~~~o\n      > ^ <  _/    @@@\n     /     \\       @\n    (_/   \\_)";
@@ -23,7 +23,7 @@ pub fn render(url: &str, ctx: &PageCtx) -> String {
         .trim_matches('/')
         .to_ascii_lowercase();
     match path.as_str() {
-        "energy" if crate::preview_enabled() => crate::energy::preview(),
+        "energy" if crate::preview_enabled() => crate::energy::preview_for(ctx.settings.theme),
         "home" => page_home(ctx),
         "about" => page_about(ctx),
         "help" => page_help(ctx),
@@ -42,11 +42,11 @@ pub fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn shell(title: &str, crumb: &str, content: String) -> String {
+fn shell(title: &str, crumb: &str, content: String, theme: Theme) -> String {
     format!(
-        "<!doctype html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n\
+        "<!doctype html>\n<html lang=\"ru\" data-theme=\"{theme}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title} — LOW-BROWSER</title>\n<style>{css}</style>\n</head>\n<body class=\"page-{crumb}\">\n\
+         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{css}</style>\n</head>\n<body class=\"page-{crumb}\">\n\
          <nav class=\"crumb\"><span class=\"prompt\">low:~$</span> low://{crumb}</nav>\n\
          <main>{content}</main>\n\
          <footer>LOW-BROWSER · тихо, локально, без метрик · <a href=\"low://help\">/help</a></footer>\n\
@@ -61,6 +61,8 @@ fn shell(title: &str, crumb: &str, content: String) -> String {
         title = escape(title),
         crumb = escape(crumb),
         content = content,
+        theme = theme.as_str(),
+        palette = THEME_CSS,
         css = INTERNAL_CSS
     )
 }
@@ -81,7 +83,7 @@ fn page_home(ctx: &PageCtx) -> String {
         out
     };
     let content = format!(
-        r#"<header class="hero"><h1>{wordmark}</h1>
+        r#"<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
         <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div></header>
         <form class="promptline" onsubmit="event.preventDefault(); const v=this.q.value.trim(); if(v)send({{cmd:'open',value:v}})">
         <label class="prompt" for="q">low:~$</label>
@@ -89,8 +91,11 @@ fn page_home(ctx: &PageCtx) -> String {
         <button type="submit" aria-label="Открыть">↵</button></form>
         <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a></nav>
         <section><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}</section>
-        <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b> · Правила <b>{list}</b></div>"#,
+        <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b> · Правила <b>{list}</b></div></div>
+        <figure class="ascii-field"><pre class="ascii-portal" aria-hidden="true">{portal}</pre>
+        <figcaption><span>LOW / ASCII FIELD</span><span>69 × 32</span></figcaption></figure></div>"#,
         wordmark = include_str!("../assets/wordmark.svg"),
+        portal = include_str!("../assets/ascii-portal.html"),
         session = escape(&ctx.session),
         search = escape(&ctx.settings.search),
         n = ctx.bookmarks.len(),
@@ -98,10 +103,10 @@ fn page_home(ctx: &PageCtx) -> String {
         blocked = ctx.blocked,
         list = ctx.blocklist_size
     );
-    shell("Новая вкладка", "home", content)
+    shell("Новая вкладка", "home", content, ctx.settings.theme)
 }
 
-fn page_about(_ctx: &PageCtx) -> String {
+fn page_about(ctx: &PageCtx) -> String {
     let content = format!(
         r#"<h1>LOW-BROWSER v{}</h1>
         <p class="lead">Терминальный браузер с командами в адресной строке и настраиваемыми вкладками.</p>
@@ -114,10 +119,10 @@ fn page_about(_ctx: &PageCtx) -> String {
         <p><a href="low://help">Команды</a> · <a href="https://github.com/Ladan444/low-browser">GitHub</a></p>"#,
         env!("CARGO_PKG_VERSION")
     );
-    shell("О браузере", "about", content)
+    shell("О браузере", "about", content, ctx.settings.theme)
 }
 
-fn page_help(_ctx: &PageCtx) -> String {
+fn page_help(ctx: &PageCtx) -> String {
     let content = "<h1>ГОВОРИТЕ С БРАУЗЕРОМ ТЕКСТОМ.</h1>\n\
          <p class=\"lead\">Команды вводятся в адресной строке или на стартовой странице. Обычный текст — поиск.</p>\n\
          <table>\n\
@@ -137,10 +142,10 @@ fn page_help(_ctx: &PageCtx) -> String {
            <tr><td>/exit</td><td>Завершить сеанс (как Ctrl+Q в терминале)</td></tr>\n\
          </table>\n\
          <p class=\"muted\">Заметка: блокировка действует автоматически — см. <a href=\"low://settings\">/settings</a>. Вкладки, закладки и история видны в адресной строке, ничего не прячем.</p>".to_string();
-    shell("Команды", "help", content)
+    shell("Команды", "help", content, ctx.settings.theme)
 }
 
-fn page_keys(_ctx: &PageCtx) -> String {
+fn page_keys(ctx: &PageCtx) -> String {
     let content = "<h1>РУКИ ОСТАЮТСЯ НА КЛАВИАТУРЕ.</h1>\n\
          <p class=\"lead\">Сочетания Alt+… работают в оболочке и на страницах (внедряются автоматически); обычный набор текста в полях не перехватывается.</p>\n\
          <table>\n\
@@ -155,7 +160,7 @@ fn page_keys(_ctx: &PageCtx) -> String {
            <tr><td>?</td><td>Справка</td></tr>\n\
          </table>\n\
          <p class=\"muted\">Мышью можно всё — клавиатура лишь короче путь.</p>".to_string();
-    shell("Клавиши", "keys", content)
+    shell("Клавиши", "keys", content, ctx.settings.theme)
 }
 
 fn page_settings(ctx: &PageCtx) -> String {
@@ -173,11 +178,23 @@ fn page_settings(ctx: &PageCtx) -> String {
         ));
     }
     let layout = serde_json::to_string(&s.layout).expect("serializable tab layout");
+    let mut theme_html = String::new();
+    for (theme, label) in [(Theme::Dark, "Тёмная"), (Theme::Light, "Светлая")] {
+        let active = theme == s.theme;
+        theme_html.push_str(&format!(
+            r#"<button class="choice{class}" aria-pressed="{active}" onclick="send({{cmd:'set-theme',value:'{id}'}})">{label}</button>"#,
+            class = if active { " active" } else { "" },
+            id = theme.as_str(),
+        ));
+    }
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
     let content = format!(
         "<h1>Настройки</h1>\n\
          <p class=\"lead\">Настройки хранятся в одном JSON-файле на этом устройстве. Никаких аккаунтов и синхронизации.</p>\n\
+         <h2>ОФОРМЛЕНИЕ / DITHER NOIR</h2>\n\
+         <div class=\"choices\" aria-label=\"Тема браузера\">{themes}</div>\n\
+         <p class=\"muted\">Тема меняет только интерфейс LOW и внутренние страницы, не содержимое сайтов.</p>\n\
          <h2>ПАНЕЛЬ ВКЛАДОК</h2>
          <div class=\"choices\" id=\"edges\"><button data-edge=\"top\">Сверху</button><button data-edge=\"bottom\">Снизу</button><button data-edge=\"left\">Слева</button><button data-edge=\"right\">Справа</button></div>
          <label class=\"compact-option\"><input type=\"checkbox\" id=\"compact\"> Компактная боковая панель с раскрытием при наведении</label>
@@ -224,13 +241,14 @@ fn page_settings(ctx: &PageCtx) -> String {
          </div>\n\
          <p class=\"muted small\">файл состояния: каталог данных/low-browser/state.json (см. about)</p>",
         engines = engine_html,
+        themes = theme_html,
         home = escape(&s.homepage),
         list = ctx.blocklist_size,
         active = if s.block_ads { " active" } else { "" },
         next = block_cmd,
         state = block_label
     );
-    shell("Настройки", "settings", content)
+    shell("Настройки", "settings", content, ctx.settings.theme)
 }
 
 fn page_bookmarks(ctx: &PageCtx) -> String {
@@ -256,7 +274,7 @@ fn page_bookmarks(ctx: &PageCtx) -> String {
         }
         content.push_str("</ul>\n<script>document.addEventListener('click', function (e) { var t = e.target.closest('[data-remove]'); if (t) { send({ cmd: 'bookmark-remove', value: t.getAttribute('data-remove') }); } });</script>");
     }
-    shell("Закладки", "bookmarks", content)
+    shell("Закладки", "bookmarks", content, ctx.settings.theme)
 }
 
 fn page_history(ctx: &PageCtx) -> String {
@@ -281,16 +299,16 @@ fn page_history(ctx: &PageCtx) -> String {
             "<div class=\"choices\"><button class=\"danger\" onclick=\"send({cmd:'clear-history'})\">ОЧИСТИТЬ ИСТОРИЮ</button></div>",
         );
     }
-    shell("История", "history", content)
+    shell("История", "history", content, ctx.settings.theme)
 }
 
-fn page_not_found(url: &str, _ctx: &PageCtx) -> String {
+fn page_not_found(url: &str, ctx: &PageCtx) -> String {
     let content = format!(
         "<pre class=\"cat\">{CAT}</pre>\n<h1>ЗДЕСЬ ТОЛЬКО ТИШИНА.</h1>\n<p class=\"lead\">{url} не является внутренней страницей LOW-BROWSER.</p>\n<p><a href=\"low://home\">[ ВЕРНУТЬСЯ ДОМОЙ ]</a></p>",
         CAT = CAT,
         url = escape(url)
     );
-    shell("404", "404", content)
+    shell("404", "404", content, ctx.settings.theme)
 }
 
 fn format_time(secs: u64) -> String {
@@ -352,5 +370,42 @@ mod tests {
         assert!(below.contains(r#"id="q" name="q""#));
         assert!(below.contains("cmd:'open',value:v"));
         assert!(below.contains("low://settings"));
+        assert!(below.contains(r#"class="ascii-portal" aria-hidden="true""#));
+        assert!(home.contains(r#"data-theme="dark""#));
+        assert!(home.contains(THEME_CSS));
+    }
+    #[test]
+    fn light_theme_is_applied_to_internal_pages_and_settings() {
+        let ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 2,
+            blocked: 0,
+            blocklist_size: 10,
+            settings: Settings {
+                theme: Theme::Light,
+                ..Settings::default()
+            },
+            bookmarks: vec![Bookmark {
+                title: "Test <unsafe>".into(),
+                url: "https://example.org/".into(),
+            }],
+            history: vec![],
+        };
+        for url in [
+            "low://home",
+            "low://settings",
+            "low://bookmarks",
+            "low://help",
+        ] {
+            assert!(render(url, &ctx).contains(r#"data-theme="light""#));
+        }
+        let settings = render("low://settings", &ctx);
+        assert!(settings.contains("set-theme"));
+        assert!(settings
+            .contains(r#"aria-pressed="true" onclick="send({cmd:'set-theme',value:'light'})""#));
+        let home = render("low://home", &ctx);
+        assert!(home.contains("Test &lt;unsafe&gt;"));
+        assert!(home.contains("https://example.org/"));
+        assert!(home.contains("69 × 32"));
     }
 }

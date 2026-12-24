@@ -1,6 +1,6 @@
 # LOW-BROWSER
 
-Браузер на Rust с терминальной оболочкой. Введите `/help` для просмотра команд или `/settings` для выбора положения вкладок. Компактный режим доступен слева и справа. В Windows панель раскрывается поверх страницы.
+Браузер на Rust с терминальной оболочкой. Введите `/help` для просмотра команд или `/settings` для выбора положения вкладок. Переключение между тёмной и светлой DITHER NOIR доступно в /settings, выбор хранится локально. Компактный режим доступен слева и справа. В Windows панель раскрывается поверх страницы.
 
 ## Архитектура
 
@@ -35,6 +35,8 @@ cargo build --release
 - `low-browser --portable` — данные в `data/` рядом с `.exe`;
 - либо положите файл `portable.txt` рядом с исполняемым файлом (в артефактах CI он уже есть);
 - либо укажите каталог через `LOW_BROWSER_DATA=/path`.
+
+Windows EXE запускается с графической подсистемой, без дополнительного окна CMD. Для служебных аргументов в PowerShell используйте синхронный конвейер: \`& .\\low-browser.exe --version | Out-String\` (так же для \`--help\` и \`--print-energy-preview\`). При перенаправлении применяйте \`Start-Process -FilePath .\low-browser.exe -ArgumentList --version -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt\` и проверяйте \`ExitCode\`. Голый запуск GUI-приложения из PowerShell может быть асинхронным; сам EXE не создаёт новую консоль. Описание атрибута [Rust](https://doc.rust-lang.org/reference/runtime.html#the-windows_subsystem-attribute) и [перенаправления PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/start-process).
 
 На Windows бинарник полагается на WebView2 Runtime (встроен в Windows 11 и обновлённый Windows 10 через Edge). Если его нет — установка Microsoft Evergreen WebView2 Runtime (бесплатно, один раз).
 

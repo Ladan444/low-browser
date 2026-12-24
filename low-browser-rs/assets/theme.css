@@ -1,0 +1,84 @@
+/* LOW / DITHER NOIR — one 16-step neutral ramp. */
+:root {
+  --g0: #000000;
+  --g1: #111111;
+  --g2: #222222;
+  --g3: #333333;
+  --g4: #444444;
+  --g5: #555555;
+  --g6: #666666;
+  --g7: #777777;
+  --g8: #888888;
+  --g9: #999999;
+  --g10: #aaaaaa;
+  --g11: #bbbbbb;
+  --g12: #cccccc;
+  --g13: #dddddd;
+  --g14: #eeeeee;
+  --g15: #ffffff;
+  color-scheme: dark;
+  --bg: var(--g0);
+  --panel: var(--g2);
+  --raised: var(--g3);
+  --line: var(--g7);
+  --line-soft: var(--g3);
+  --fg: var(--g15);
+  --muted: var(--g10);
+  --accent: var(--g13);
+  --focus: var(--g15);
+  --selected: var(--g4);
+  --selected-fg: var(--g15);
+  --inverse: var(--g0);
+  --inverse-bg: var(--g15);
+  --danger: var(--g15);
+  --font: ui-monospace, "Cascadia Mono", "JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme=light] {
+  color-scheme: light;
+  --bg: var(--g15);
+  --panel: var(--g14);
+  --raised: var(--g13);
+  --line: var(--g7);
+  --line-soft: var(--g12);
+  --fg: var(--g0);
+  --muted: var(--g5);
+  --accent: var(--g3);
+  --focus: var(--g0);
+  --selected: var(--g12);
+  --selected-fg: var(--g0);
+  --inverse: var(--g15);
+  --inverse-bg: var(--g0);
+  --danger: var(--g0);
+}
+.ascii-tone-0 { color: var(--g0); }
+.ascii-tone-1 { color: var(--g1); }
+.ascii-tone-2 { color: var(--g2); }
+.ascii-tone-3 { color: var(--g3); }
+.ascii-tone-4 { color: var(--g4); }
+.ascii-tone-5 { color: var(--g5); }
+.ascii-tone-6 { color: var(--g6); }
+.ascii-tone-7 { color: var(--g7); }
+.ascii-tone-8 { color: var(--g8); }
+.ascii-tone-9 { color: var(--g9); }
+.ascii-tone-10 { color: var(--g10); }
+.ascii-tone-11 { color: var(--g11); }
+.ascii-tone-12 { color: var(--g12); }
+.ascii-tone-13 { color: var(--g13); }
+.ascii-tone-14 { color: var(--g14); }
+.ascii-tone-15 { color: var(--g15); }
+:root[data-theme=light] .ascii-tone-0 { color: var(--g15); }
+:root[data-theme=light] .ascii-tone-1 { color: var(--g14); }
+:root[data-theme=light] .ascii-tone-2 { color: var(--g13); }
+:root[data-theme=light] .ascii-tone-3 { color: var(--g12); }
+:root[data-theme=light] .ascii-tone-4 { color: var(--g11); }
+:root[data-theme=light] .ascii-tone-5 { color: var(--g10); }
+:root[data-theme=light] .ascii-tone-6 { color: var(--g9); }
+:root[data-theme=light] .ascii-tone-7 { color: var(--g8); }
+:root[data-theme=light] .ascii-tone-8 { color: var(--g7); }
+:root[data-theme=light] .ascii-tone-9 { color: var(--g6); }
+:root[data-theme=light] .ascii-tone-10 { color: var(--g5); }
+:root[data-theme=light] .ascii-tone-11 { color: var(--g4); }
+:root[data-theme=light] .ascii-tone-12 { color: var(--g3); }
+:root[data-theme=light] .ascii-tone-13 { color: var(--g2); }
+:root[data-theme=light] .ascii-tone-14 { color: var(--g1); }
+:root[data-theme=light] .ascii-tone-15 { color: var(--g0); }

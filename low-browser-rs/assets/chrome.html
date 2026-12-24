@@ -5,38 +5,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LOW-BROWSER</title>
 <style>
+/*LOW_THEME*/
+
 *{box-sizing:border-box}
-:root{color-scheme:dark;--base:#141711;--line:#39402d;--mint:#B3BF91;--nav:52px;--strip:44px;--rail:56px;--wide:236px}
-body{margin:0;background:var(--base);color:#eff2e7;font:13px "Cascadia Mono",Consolas,monospace;overflow:hidden;user-select:none}
+:root{--base:var(--bg);--mint:var(--accent);--nav:52px;--strip:44px;--rail:56px;--wide:236px}
+body{margin:0;background:var(--base);color:var(--fg);font:13px var(--font);overflow:hidden;user-select:none}
 button,select,input{font:inherit;color:inherit;background:none;border:0;min-width:0}
-button,select{cursor:pointer;border-radius:8px;color:#c3ccb6}
-button:hover,select:hover,.tab:hover{background:#353d29;color:#fff}
-:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
+button,select{cursor:pointer;border-radius:0;color:var(--muted)}
+button:hover,select:hover,.tab:hover{background:var(--raised);color:var(--fg)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .navbar,.tabs,.tab,.address{display:flex;align-items:center}
 .navbar{position:absolute;top:0;width:100%;height:var(--nav);padding:0 12px;gap:4px;border-bottom:1px solid var(--line)}
 [data-edge=top] .navbar{top:var(--strip)}
 .nav-btn,.new-tab{width:34px;height:34px;flex:none;font:20px "Segoe UI Symbol",sans-serif}
-.address{flex:1;min-width:0;gap:10px;height:35px;padding:0 12px;margin:0 6px;border:1px solid #2b3747;background:#22271d;border-radius:10px}
-.address:focus-within{border-color:var(--mint);box-shadow:0 0 0 2px #76dec014}
+.address{flex:1;min-width:0;gap:10px;height:35px;padding:0 12px;margin:0 6px;border:1px solid var(--line);background:var(--panel);border-radius:0}
+.address:focus-within{border-color:var(--mint);box-shadow:none}
 .prompt,.saved{color:var(--mint)}
 #addr{outline:none;flex:1;user-select:text}
-#addr::placeholder{color:#abb899}
-#layout{width:34px;height:34px;appearance:none;color:transparent;background:center no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 20 20' fill='none' stroke='%23acbbca' stroke-width='1.5'%3E%3Crect x='2' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M8 3v14'/%3E%3C/svg%3E")}
-#layout:hover{background-color:#353d29}
-option{background:#22271d;color:#edf4ff}
+#addr::placeholder{color:var(--muted)}
+#layout{width:34px;height:34px;appearance:none;color:transparent;background:center no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 20 20' fill='none' stroke='%23aaaaaa' stroke-width='1.5'%3E%3Crect x='2' y='3' width='16' height='14' rx='0'/%3E%3Cpath d='M8 3v14'/%3E%3C/svg%3E")}
+#layout:hover{background-color:var(--raised)}
+option{background:var(--panel);color:var(--fg)}
 .tabs{position:absolute;inset:0 0 auto;height:var(--strip);padding:5px 9px;gap:5px;background:var(--base);overflow:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 [data-edge=bottom] .tabs{top:auto;bottom:0}
-.tab{height:34px;flex:0 0 var(--tab-width,214px);min-width:112px;gap:9px;padding:0 8px;border:1px solid transparent;border-radius:9px;color:#bec9ae;cursor:pointer;white-space:nowrap;font-size:12px}
-.tab.active{background:#303a25;border-color:#30534e;color:#dbfff4}
+.tab{height:34px;flex:0 0 var(--tab-width,214px);min-width:112px;gap:9px;padding:0 8px;border:1px solid transparent;border-radius:0;color:var(--muted);cursor:pointer;white-space:nowrap;font-size:12px}
+.tab.active{background:var(--selected);border-color:var(--line);color:var(--selected-fg)}
 .title{flex:1;overflow:hidden;text-overflow:ellipsis}
-.glyph{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:6px;color:var(--ink,var(--mint));background:#ffffff09;font:bold 13px Consolas,monospace}
+.glyph{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:0;color:var(--mint);background:var(--raised);font:bold 13px Consolas,monospace}
 .close{width:20px;height:20px;flex:none;font-size:16px;padding:0}
-.close:hover{color:#ffb5ad;background:#633941}
+.close:hover{color:var(--danger);background:var(--raised)}
 .side .tabs{inset:var(--nav) auto 0 0;height:auto;width:var(--wide);padding:9px 7px;flex-direction:column;border-right:1px solid var(--line);align-items:stretch}
 [data-edge=right] .tabs{left:auto;right:0;border-left:1px solid var(--line);border-right:none}
 .side .tab{flex:0 0 40px;min-width:0;animation:appear .14s ease-out}
-.side .new-tab{width:100%;background:#22271d}
+.side .new-tab{width:100%;background:var(--panel)}
 .side.compact:not(.open) .tabs{width:var(--rail)}
 .compact:not(.open) .title,.compact:not(.open) .close{display:none}
 .compact:not(.open) .tab{justify-content:center;padding:0}
@@ -44,79 +46,97 @@ option{background:#22271d;color:#edf4ff}
 [data-edge=right].compact.open .title{text-align:right}
 .side.open .title{animation:appear .16s ease-out}
 @keyframes appear{from{opacity:.3}to{opacity:1}}
-.statusline{display:none;pointer-events:none;position:absolute;top:8px;right:144px;max-width:48%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;background:#303a25;color:#eff2e7;padding:8px 14px;border-radius:8px}
+.statusline{display:none;pointer-events:none;position:absolute;top:8px;right:144px;max-width:48%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;background:var(--selected);color:var(--fg);padding:8px 14px;border-radius:0}
 [data-edge=top] .statusline{top:calc(var(--strip) + 8px)}
 .statusline.show{display:block}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 /* The first row doubles as the window title bar on Windows. */
 #caption,#grip,#brand,#frame,#update[hidden]{display:none}
 .frameless #brand{display:flex;align-items:center;position:absolute;inset:0 auto auto 0;height:var(--nav);width:74px;padding-left:16px;font:bold 16px Consolas,monospace;color:var(--mint);letter-spacing:-.4px}
-.frameless #brand span{color:#eff2e7}
+.frameless #brand span{color:var(--fg)}
 .frameless #caption{position:absolute;top:0;right:0;height:var(--nav);display:flex;align-items:center;padding:0 5px 0 12px;gap:2px}
 .frameless #caption button{height:34px;width:40px;font:14px "Segoe MDL2 Assets",sans-serif}
-#caption [data-action=close]:hover{background:#bd394b;color:#fff}
+#caption [data-action=close]:hover{background:var(--raised);color:var(--fg)}
 .frameless[data-edge=top] :is(#caption,#brand){height:var(--strip)}
 .frameless[data-edge=top] .tabs{left:74px;right:186px;padding-inline:0}
 .frameless:not([data-edge=top]) .navbar{padding:0 180px 0 74px}
-.frameless .navbar{border-bottom-color:#39402d}
+.frameless .navbar{border-bottom-color:var(--line)}
 .frameless .statusline{right:210px}
 .frameless #frame{display:block}
 #frame div{position:absolute;z-index:5}
 .maximized #frame{visibility:hidden}
 .side:not(.compact) #grip,.side.open #grip{display:flex;justify-content:center;align-items:center;position:absolute;top:var(--nav);bottom:0;width:8px;left:calc(var(--wide) - 8px);cursor:ew-resize;touch-action:none}
 [data-edge=right].side #grip{left:auto;right:calc(var(--wide) - 8px)}
-#grip:before{content:'';height:38px;width:3px;background:#485968;border-radius:4px}
+#grip:before{content:'';height:38px;width:3px;background:var(--line);border-radius:0}
 #grip:hover:before,.resizing #grip:before{height:100%;background:var(--mint)}
 #update{height:30px;font:12px Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:176px}
-#update.available{background:#39402d;color:var(--mint);padding:0 9px;border:1px solid #335953}
+#update.available{background:var(--raised);color:var(--fg);padding:0 9px;border:1px solid var(--line)}
 #update:disabled{opacity:.68}
 @media(max-width:940px){.navbar{gap:1px}.nav-btn{width:29px}.frameless:not([data-edge=top]) .navbar{padding-right:154px}.address{margin:0 2px}.address .prompt{display:none}}
-body .address{background:#22271d;border-color:#626c50}
-body .address:focus-within{border-color:var(--mint);box-shadow:0 0 0 1px var(--mint)}
-body .tab.active{background:#515B36;color:white;border-color:#B3BF91}
-body .tab.active :is(.glyph,.close){color:white}
+body .address{background:var(--panel);border-color:var(--line)}
+body .address:focus-within{border-color:var(--focus);box-shadow:0 0 0 1px var(--focus)}
+body .tab.active{background:var(--selected);color:var(--selected-fg);border-color:var(--focus)}
+body .tab.active :is(.glyph,.close){color:var(--selected-fg)}
 #energy{color:var(--mint)}
+#energy,#settings{display:grid;place-items:center}
 .tab.sleeping .glyph{background:transparent;color:var(--mint);font-size:18px}
-.tab.sleeping .title{color:#c3ccb6}
-#power{width:min(720px,94vw);max-height:88vh;overflow:auto;background:var(--base);color:inherit;border:1px solid var(--line);border-radius:16px;padding:24px;line-height:1.55;box-shadow:0 20px 70px #0006}
-#power::backdrop{background:#080c12ce}
+.tab.sleeping .title{color:var(--muted)}
+#power{width:min(720px,94vw);max-height:88vh;overflow:auto;background:var(--base);color:inherit;border:1px solid var(--line);border-radius:0;padding:24px;line-height:1.55;box-shadow:none}
+#power::backdrop{background:rgba(0,0,0,.72)}
 #power h2{margin:0;font-size:19px}
 #power small,#power output,#powerNotice{color:var(--mint)}
-#power p{color:#c3ccb6;margin:5px 0 15px}
+#power p{color:var(--muted);margin:5px 0 15px}
 #power button{border:1px solid var(--line);padding:7px 10px;color:inherit;white-space:nowrap;flex:none}
 #power button:hover,#power button[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
-#power button.danger{color:#ffb5ad;border-color:#985752}
+#power button.danger{color:var(--danger);border-color:var(--line)}
 #power header,.powerRow{display:flex;align-items:center;gap:10px}
 #power header{justify-content:space-between;margin-bottom:16px}
 .powerRow{border-top:1px solid var(--line);padding:12px 0}
 .powerRow > div{flex:1;min-width:0}
 .powerRow strong,.powerRow small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #powerNotice{min-height:1.6em;margin-bottom:8px}
-#discardWarning{padding:12px;background:#302226;border-radius:10px;margin-bottom:10px}
-#discardWarning p{color:#ffe1d8;overflow-wrap:anywhere}
+#discardWarning{padding:12px;background:var(--raised);border-radius:0;margin-bottom:10px}
+#discardWarning p{color:var(--fg);overflow-wrap:anywhere}
 #powerStats{margin-left:10px}
-body button:hover:not([data-action=close]){background:#39402d;color:white}
+body button:hover:not([data-action=close]){background:var(--raised);color:var(--fg)}
 #budgets{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;margin:12px 0}
 #modes,#autoLine,#modeHelp{grid-column:1/-1}
-#modes{display:flex;gap:6px;padding:4px;background:#0e100c;border-radius:12px}
+#modes{display:flex;gap:6px;padding:4px;background:var(--panel);border-radius:0}
 #modes label{flex:1;position:relative;text-align:center;cursor:pointer}
 #modes input{position:absolute;opacity:0}
-#modes span{display:block;border-radius:8px;padding:9px}
-#modes input:checked+span,#power #savePower{background:#515B36;color:white;border:1px solid #B3BF91}
-#modes input:focus-visible+span{outline:2px solid #eff2e7}
-#budgets input[type=number]{background:#22271d;border-radius:7px;padding:7px 10px;width:98px;border:1px solid #75815c}
+#modes span{display:block;border-radius:0;padding:9px}
+#modes input:checked+span,#power #savePower{background:var(--selected);color:var(--fg);border:1px solid var(--focus)}
+#modes input:focus-visible+span{outline:2px solid var(--fg)}
+#budgets input[type=number]{background:var(--panel);border-radius:0;padding:7px 10px;width:98px;border:1px solid var(--line)}
 #autoLine{cursor:pointer}
 #autoLine input{accent-color:var(--mint);vertical-align:middle}
 #powerMeter{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}
-#powerMeter div{background:#22271d;border-radius:10px;padding:10px 14px}
+#powerMeter div{background:var(--panel);border-radius:0;padding:10px 14px}
 #powerMeter strong{font-size:16px}
 #powerMeter progress{accent-color:var(--mint);display:block;height:7px;width:100%;margin-top:7px}
-#powerMeter .over{color:#ffcb86;accent-color:#ffcb86}
-#power #modeHelp{margin:0;color:#d0d6c6}
-#power p,#power .powerRow small{color:#c3ccb6}
+#powerMeter .over{color:var(--fg);accent-color:var(--fg)}
+#power #modeHelp{margin:0;color:var(--muted)}
+#power p,#power .powerRow small{color:var(--muted)}
 #power header{position:sticky;top:-24px;background:var(--base);z-index:2;padding:10px 0}
 #powerNotice:empty{display:none}
 #powerMeter[hidden],#budgets[hidden]{display:none}
+
+/* DITHER NOIR: flat surfaces, legible states, no fabricated telemetry. */
+.navbar{background:var(--base)}
+.address{border-radius:0}
+.tabs{gap:4px}
+.tab{border:1px solid var(--line-soft)}
+.tab.active{font-weight:bold}
+.tab .glyph{color:inherit;background:transparent}
+.tab .close{color:inherit}
+#power button.danger{border-style:dashed}
+#caption [data-action=close]:hover,.close:hover{outline:1px dashed var(--focus)}
+#powerMeter .over{font-weight:bold;text-decoration:underline}
+ #modes span{border:1px solid transparent}
+ #modes input:checked+span{border-color:var(--focus)}
+ #layout{background-color:transparent}
+:root[data-theme=light] #layout{filter:brightness(.5)}
+@media(max-width:540px){#power{padding:14px}#power header{top:-14px}#power header,.powerRow{flex-wrap:wrap}#budgets{grid-template-columns:1fr 1fr}#savePower{grid-column:1/-1}#modes{flex-wrap:wrap}}
 </style>
 </head>
 <body data-edge="top">
@@ -134,14 +154,14 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
     <input id="addr" name="addr" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="адрес, запрос или /команда — /help" aria-label="Адресная строка">
   </label>
   <button type="button" class="nav-btn star" id="star" title="Закладка (Alt+B)" aria-label="Закладка">☆</button>
-  <button type="button" class="nav-btn" id="energy" title="LOW Adaptive Energy Power" aria-haspopup="dialog" aria-label="Управление энергопотреблением">⚡︎</button>
+  <button type="button" class="nav-btn" id="energy" title="LOW Adaptive Energy Power" aria-haspopup="dialog" aria-label="Управление энергопотреблением"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M11 1 4 11h6l-1 8 7-11h-6z"/></svg></button>
   <select id="layout" aria-label="Расположение вкладок" title="Расположение вкладок">
     <option value="top">Сверху</option><option value="bottom">Снизу</option>
     <option value="left-mini">Слева · компактно</option><option value="left">Слева · широко</option>
     <option value="right-mini">Справа · компактно</option><option value="right">Справа · широко</option>
   </select>
   <button type="button" id="update" hidden>↓</button>
-  <button type="button" class="nav-btn" id="settings" title="Настройки" aria-label="Настройки">⚙</button>
+  <button type="button" class="nav-btn" id="settings" title="Настройки" aria-label="Настройки"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M4 5h12M4 10h12M4 15h12"/><path d="M7 3v4m6 1v4m-5 1v4"/></svg></button>
 </form>
 
 <div id="caption">
@@ -153,7 +173,7 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
 <div id="grip" role="separator" aria-orientation="vertical" aria-label="Ширина панели" tabindex="0" aria-valuemin="160" aria-valuemax="420" title="Перетащите для изменения ширины"></div>
 <div class="statusline" id="status" role="status"></div>
 <dialog id="power" aria-labelledby="powerTitle">
-  <header><div><small>⚡ LOW / POWER</small><h2 id="powerTitle">LOW Adaptive Energy Power</h2></div>
+  <header><div><small>LOW / POWER</small><h2 id="powerTitle">LOW Adaptive Energy Power</h2></div>
   <button id="powerClose" type="button" autofocus>Закрыть · Esc</button></header>
   <form id="budgets" hidden>
     <div id="modes">
@@ -429,6 +449,7 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
     state: null,
     update: function (state) {
       this.state = state;
+      document.documentElement.dataset.theme = state.theme === "light" ? "light" : "dark";
       place(state);
       renderTabs(state);
       renderPower(state);
@@ -491,15 +512,14 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
         node.lastElementChild.dataset.close = tab.id;
       }
       if (tabsEl.children[i] !== node) tabsEl.insertBefore(node, tabsEl.children[i] || add);
-      let icon = "›_", ink = "#B3BF91";
-      try { const u=new URL(tab.url); if(u.protocol!=="low:"){const host=u.hostname.replace(/^www\./,""); icon=host.charAt(0).toUpperCase(); ink="hsl(" + ([...host].reduce((v,c)=>(v*31+c.charCodeAt(0))%360,0)) + " 75% 77%)";} else icon=({settings:"⚙",bookmarks:"★",history:"◷",help:"?"})[u.hostname] || icon; } catch {}
+      let icon = "›_";
+      try { const u=new URL(tab.url); if(u.protocol!=="low:"){const host=u.hostname.replace(/^www\./,""); icon=host.charAt(0).toUpperCase();} else icon=({settings:"≡",bookmarks:"★",history:"◷",help:"?"})[u.hostname] || icon; } catch {}
       tabIndex.set(tab.id, {node, tab, icon});
       if(tab.sleeping)icon='☾';else if(tab.paused)icon='Ⅱ';
       markActive(node, tab.active);
       node.classList.toggle('sleeping', tab.sleeping);
       node.title = (tab.sleeping?'Выгружена · ':'') + tab.title + ' — ' + tab.url;
       const [glyph, title] = node.children;
-      glyph.style.setProperty('--ink', ink);
       if (glyph.textContent !== icon) glyph.textContent = icon;
       const text = tab.title || tab.url;
       if (title.textContent !== text) title.textContent = text;

@@ -52,6 +52,28 @@ impl Default for TabLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Theme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
+fn read_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<Theme>(value).unwrap_or_default())
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
     /// duckduckgo | google | brave
@@ -62,6 +84,8 @@ pub struct Settings {
     pub block_ads: bool,
     #[serde(default)]
     pub layout: TabLayout,
+    #[serde(default, deserialize_with = "read_theme")]
+    pub theme: Theme,
     #[serde(default, deserialize_with = "read_budget")]
     pub power: crate::energy::Budget,
 }
@@ -82,6 +106,7 @@ impl Default for Settings {
             homepage: "low://home".into(),
             block_ads: true,
             layout: TabLayout::default(),
+            theme: Theme::default(),
             power: Default::default(),
         }
     }
@@ -178,6 +203,17 @@ impl Store {
         self.disk.settings.power = power;
         self.write_snapshot().is_ok()
     }
+    pub fn set_theme(&mut self, theme: Theme) -> bool {
+        let old = self.disk.settings.theme;
+        self.disk.settings.theme = theme;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.theme = old;
+            false
+        }
+    }
+
     pub fn set_search(&mut self, id: &str) {
         if matches!(id, "duckduckgo" | "google" | "brave") {
             self.disk.settings.search = id.into();
@@ -337,6 +373,28 @@ mod tests {
         let saved: OnDisk = serde_json::from_str(&serde_json::to_string(&disk).unwrap()).unwrap();
         assert_eq!(saved.settings.layout, disk.settings.layout);
         assert_eq!(saved.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn theme_migrates_and_keeps_other_preferences() {
+        let mut disk: OnDisk = serde_json::from_str(
+            r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":false},"bookmarks":[{"title":"Test","url":"https://example.org"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(disk.settings.theme, Theme::Dark);
+        disk.settings.theme = Theme::Light;
+        let saved: OnDisk = serde_json::from_str(&serde_json::to_string(&disk).unwrap()).unwrap();
+        assert_eq!(saved.settings.theme, Theme::Light);
+        assert_eq!(saved.bookmarks.len(), 1);
+        let mut settings = serde_json::to_value(saved.settings).unwrap();
+        settings["theme"] = serde_json::json!("unsupported");
+        let migrated: Settings = serde_json::from_value(settings).unwrap();
+        assert_eq!(migrated.theme, Theme::Dark);
+        assert_eq!(migrated.search, "brave");
+        assert!(!migrated.block_ads);
+        let mut store = Store::in_memory();
+        assert!(store.set_theme(Theme::Light));
+        assert_eq!(store.settings().theme, Theme::Light);
     }
 
     #[test]

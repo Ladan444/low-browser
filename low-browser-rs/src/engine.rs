@@ -12,7 +12,7 @@ use crate::model::AppEvent;
 use crate::pages::{self, PageCtx};
 use crate::privacy::{page_init_script, Blocklist};
 use crate::resolve::{normalize_internal, resolve_input, Resolved, SearchEngine};
-use crate::store::{config_dir, Edge, Store, TabLayout};
+use crate::store::{config_dir, Edge, Store, TabLayout, Theme};
 #[cfg(windows)]
 #[path = "adaptive.rs"]
 mod adaptive;
@@ -302,7 +302,7 @@ pub fn build_tab_builder<'a>(
 pub fn build_chrome_builder<'a>(ctx: &SpawnCtx, bounds: Rect) -> wry::WebViewBuilder<'a> {
     let ipc_proxy = Arc::clone(&ctx.proxy);
     wry::WebViewBuilder::new()
-        .with_html(crate::assets::CHROME_HTML)
+        .with_html(crate::assets::chrome_html())
         .with_bounds(bounds)
         .with_visible(true)
         .with_clipboard(true)
@@ -1070,6 +1070,29 @@ impl Engine {
                 self.toggle_active_bookmark();
                 CommandOutcome::Done
             }
+            "set-theme" if settings => {
+                let theme = match value.as_str() {
+                    "dark" => Theme::Dark,
+                    "light" => Theme::Light,
+                    _ => return CommandOutcome::Done,
+                };
+                let saved = lock_store(&self.ctx.store).set_theme(theme);
+                if saved {
+                    // Only trusted internal pages are reloaded. Web content is untouched.
+                    for tab in &self.tabs {
+                        if tab.url.starts_with("low://") {
+                            if let Some(view) = &tab.view {
+                                let _ = view.load_url(&view_url(&tab.url));
+                            }
+                        }
+                    }
+                    self.set_status("[ ok ] тема сохранена".into());
+                } else {
+                    self.set_status("[ error ] не удалось сохранить тему".into());
+                }
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
             "set-search" => {
                 {
                     let mut store = lock_store(&self.ctx.store);
@@ -1286,13 +1309,14 @@ impl Engine {
         let tab = self.active_tab();
         let url = tab.map_or("", |t| t.url.as_str());
         let title = tab.map_or("", |t| t.title.as_str());
-        let (layout, power, search, bookmarked) = {
+        let (layout, power, search, theme, bookmarked) = {
             let store = lock_store(&self.ctx.store);
             let settings = store.settings();
             (
                 settings.layout.normalized(),
                 settings.power,
                 settings.search.clone(),
+                settings.theme.as_str(),
                 store.is_bookmarked(url),
             )
         };
@@ -1300,6 +1324,7 @@ impl Engine {
         let state = json!({
         "power":power,
         "layout": layout,
+        "theme": theme,
         "sizes": [NAV, STRIP, RAIL, layout.sidebar_width],
         "frameless": crate::custom_frame(),
         "panel":self.panel,
