@@ -28,7 +28,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file xvfb xauth gnome-keyring dbus-x11
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file xvfb xauth gnome-keyring dbus-x11 gstreamer1.0-plugins-good
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -96,6 +96,16 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 5
         run: cargo test --locked native_player_policy -- --ignored --test-threads=1 --nocapture
+      - name: Native WebKitGTK local silent WAV decoder (muted, test fixture only)
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked native_player_silent_codec -- --ignored --test-threads=1 --nocapture
+      - name: Native WebView2 local silent WAV decoder (muted, test fixture only)
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: cargo test --locked native_player_silent_codec -- --ignored --test-threads=1 --nocapture
       - name: Native Linux adaptive energy
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs

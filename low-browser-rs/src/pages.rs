@@ -103,12 +103,35 @@ pub fn content_security_policy(url: &str) -> &'static str {
     }
 }
 
+// The synthetic silent decoder fixture is compiled only into test binaries
+// and enabled only for the dedicated ignored native test. Release pages use
+// the original script verbatim; they cannot expose the fixture boundary.
+#[cfg(test)]
+static PLAYER_SILENT_FIXTURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn enable_player_silent_fixture(enabled: bool) {
+    PLAYER_SILENT_FIXTURE.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn player_script() -> std::borrow::Cow<'static, str> {
+    let source = include_str!("../assets/player.js");
+    #[cfg(test)]
+    if PLAYER_SILENT_FIXTURE.load(std::sync::atomic::Ordering::SeqCst) {
+        return include_str!("../tools/fixtures/player-silent-native-test-only.js")
+            .replace("/* EXACT_PRODUCTION_PLAYER_SCRIPT */", source)
+            .into();
+    }
+    source.into()
+}
+
 fn page_player(ctx: &PageCtx) -> String {
     let content = format!(
         "<style>{}</style><style id=\"playerDynamicPalette\"></style>{}<script>{}</script>",
         include_str!("../assets/player.css"),
         include_str!("../assets/player.html"),
-        include_str!("../assets/player.js")
+        player_script()
     );
     shell("Локальный плеер", "player", content, &ctx.settings)
 }
@@ -716,6 +739,8 @@ mod tests {
         };
         let html = render("low://player", &ctx);
         assert!(html.contains("id=\"playerFile\""));
+        assert!(!html.contains("__lowSilentPlayerFixture"));
+        assert!(!html.contains("synthetic-silent-pcm.wav"));
         assert!(html.contains("preload=\"metadata\""));
         assert!(!html.contains("autoplay"));
         assert!(!html.contains("<audio id=\"playerAudio\" src="));

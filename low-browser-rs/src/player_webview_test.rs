@@ -79,10 +79,294 @@ fn pump_gtk_for_shutdown(duration: Duration) {
     }
 }
 
-fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
+/// Poll real native media state, not promises returned by the test callback.
+fn js_wait(
+    engine: &mut Engine,
+    id: u64,
+    phase: &str,
+    script: &str,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        if js_bool(engine, id, phase, script, rx, pump) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native silent PCM timeout: {phase}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+fn pump_for(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    duration: Duration,
+) {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        tick(engine, rx, pump);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn evaluate_player(engine: &Engine, id: u64, script: &str) {
+    engine
+        .tabs
+        .iter()
+        .find(|t| t.id == id)
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .evaluate_script(script)
+        .unwrap();
+}
+
+/// Test actual decoder/media clock with a digitally silent synthetic container.
+/// No OS picker automation, no audible signal, no user media, no external traffic.
+fn exercise_silent_codec(
+    engine: &mut Engine,
+    id: u64,
+    root: &std::path::Path,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::atomic::AtomicBool,
+    };
+    let prior = lock_store(&engine.ctx.store).settings().clone();
+    assert!(js_bool(
+        engine,
+        id,
+        "controlled File selection (no autoplay)",
+        "window.__lowSilentPlayerFixture.select()",
+        rx,
+        pump
+    ));
+    js_wait(
+        engine,
+        id,
+        "actual WAV metadata",
+        r#"(()=>{const a=document.getElementById('playerAudio');return a.src.startsWith('blob:')&&a.paused&&a.muted&&a.volume===0&&a.readyState>=1&&Math.abs(a.duration-30)<0.25&&!a.error})()"#,
+        rx,
+        pump,
+    );
+    eprintln!(
+        "silent WAV PCM: native decoder metadata duration ~30s, source local Blob, paused, muted"
+    );
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.play()");
+    js_wait(
+        engine,
+        id,
+        "actual playback clock",
+        r#"(()=>{const a=document.getElementById('playerAudio');return !a.paused&&a.muted&&a.volume===0&&a.currentTime>0.25&&!a.error})()"#,
+        rx,
+        pump,
+    );
+    eprintln!("silent WAV PCM: explicit play and advancing actual media element clock");
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.pause()");
+    js_wait(
+        engine,
+        id,
+        "pause",
+        "document.getElementById('playerAudio').paused",
+        rx,
+        pump,
+    );
+    evaluate_player(
+        engine,
+        id,
+        "window.__lowSilentPausedAt=document.getElementById('playerAudio').currentTime",
+    );
+    pump_for(engine, rx, pump, Duration::from_millis(450));
+    assert!(js_bool(engine,id,"paused decoder clock stable", "Math.abs(document.getElementById('playerAudio').currentTime-window.__lowSilentPausedAt)<0.15",rx,pump));
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.seek(250)");
+    js_wait(
+        engine,
+        id,
+        "seek while paused",
+        r#"(()=>{const a=document.getElementById('playerAudio');return a.paused&&!a.seeking&&Math.abs(a.currentTime-7.5)<0.3})()"#,
+        rx,
+        pump,
+    );
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.play()");
+    js_wait(
+        engine,
+        id,
+        "resume after seek",
+        r#"(()=>{const a=document.getElementById('playerAudio');return !a.paused&&a.currentTime>7.7&&a.muted&&a.volume===0})()"#,
+        rx,
+        pump,
+    );
+    eprintln!("silent WAV PCM: paused clock, seek and resume verified");
+
+    // A real native CSP check, loopback only. No listener connection is allowed.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    evaluate_player(engine,id,&format!("window.__lowSilentCspBlocked=false;fetch({}).then(()=>{{}},()=>{{window.__lowSilentCspBlocked=true}})",serde_json::to_string(&origin).unwrap()));
+    js_wait(
+        engine,
+        id,
+        "CSP rejects network connection",
+        "window.__lowSilentCspBlocked===true",
+        rx,
+        pump,
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "player attempted a loopback connection despite connect-src none"
+    );
+    eprintln!(
+        "silent WAV PCM: player CSP blocked a synthetic loopback request before any connection"
+    );
+
+    // Open a second player tab in the disposable profile; its state is empty.
+    let second = engine.spawn_tab("low://player", 1100., 760.).unwrap();
+    engine.sync_chrome();
+    until(engine, rx, pump, "second empty player tab", |e| {
+        e.active_tab().is_some_and(|t| t.id == second && !t.loading)
+    });
+    js_wait(engine,second,"second player has no source","document.getElementById('playerAudio')?.paused===true&&!document.getElementById('playerAudio').hasAttribute('src')&&document.getElementById('playerPlay').disabled",rx,pump);
+    assert!(engine
+        .tabs
+        .iter()
+        .find(|t| t.id == id)
+        .unwrap()
+        .blocker(engine.active)
+        .is_some());
+    assert!(js_bool(engine,id,"background player not interrupted","document.body.dataset.playerVisible==='false'&&!document.getElementById('playerAudio').paused&&document.getElementById('playerAudio').muted",rx,pump));
+    // Native Full Potato may pause drawing, but cannot discard/pause this local source.
+    engine.energy_command(&json!({"action":"open"}));
+    engine.energy_command(&json!({"action":"configure","budget":{"mode":"potato","cpu":25,"ram":1024,"discard":true}}));
+    engine.sync_chrome();
+    js_wait(engine,id,"Potato background playback policy","document.body.dataset.playerPotato==='true'&&!document.getElementById('playerAudio').paused",rx,pump);
+    engine.energy_command(&json!({"action":"close"}));
+    engine.close_tab(second);
+    engine.switch_tab(id);
+    js_wait(engine,id,"same source restored with Full Potato","document.body.dataset.playerVisible==='true'&&document.body.dataset.playerPotato==='true'&&document.getElementById('playerAudio').src.startsWith('blob:')&&!document.getElementById('playerAudio').paused",rx,pump);
+    eprintln!("silent WAV PCM: independent player tabs and native Full Potato preserved active muted media");
+
+    // Stop/clear must revoke the real Blob and reset the production element.
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.stop()");
+    js_wait(engine,id,"stop resets actual clock", "document.getElementById('playerAudio').paused&&Math.abs(document.getElementById('playerAudio').currentTime)<0.2",rx,pump);
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.clear()");
+    js_wait(engine,id,"clear releases actual Blob", "!document.getElementById('playerAudio').hasAttribute('src')&&document.getElementById('playerPlay').disabled&&window.__lowSilentPlayerFixture.revocationCount()===1",rx,pump);
+
+    // Serve one explicitly navigated ordinary loopback site (synthetic HTML only).
+    struct LoopbackGuard {
+        stop: Arc<AtomicBool>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for LoopbackGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&done);
+    let worker = std::thread::spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                    let mut request = [0; 4096];
+                    let _ = stream.read(&mut request);
+                    let body="<!doctype html><meta charset=utf-8><title>Synthetic ordinary player test</title><p>Unprivileged local fixture</p>";
+                    let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(err) => panic!("synthetic loopback fixture: {err}"),
+            }
+        }
+    });
+    let loopback = LoopbackGuard {
+        stop: done,
+        worker: Some(worker),
+    };
+    let ordinary = engine.spawn_tab(&origin, 1100., 760.).unwrap();
+    engine.sync_chrome();
+    until(engine, rx, pump, "ordinary loopback page", |e| {
+        e.active_tab().is_some_and(|t| {
+            t.id == ordinary && !t.loading && t.title.contains("Synthetic ordinary player test")
+        })
+    });
+    assert!(js_bool(engine,ordinary,"ordinary site has no local player test or authenticated page bridge", "typeof window.__lowSilentPlayerFixture==='undefined'&&typeof window.lowInternalSend==='undefined'&&document.getElementById('playerAudio')===null",rx,pump));
+    evaluate_player(engine,ordinary,"window.ipc?.postMessage(JSON.stringify({cmd:'set-theme',value:'light'}));window.ipc?.postMessage(JSON.stringify({cmd:'player-play'}))");
+    pump_for(engine, rx, pump, Duration::from_millis(250));
+    let store = lock_store(&engine.ctx.store);
+    assert_eq!(store.settings().theme, prior.theme);
+    assert_eq!(store.settings().search, prior.search);
+    assert_eq!(store.settings().homepage, prior.homepage);
+    assert_eq!(store.settings().block_ads, prior.block_ads);
+    assert!(store
+        .bookmarks()
+        .iter()
+        .any(|b| b.title == "Synthetic codec bookmark"
+            && b.url == "https://fixture.invalid/bookmark"));
+    assert!(store
+        .history()
+        .iter()
+        .all(|h| !h.url.starts_with("blob:") && !h.title.contains("synthetic-silent-pcm.wav")));
+    drop(store);
+    let persisted = std::fs::read_to_string(root.join("state.json")).unwrap();
+    assert!(!persisted.contains("synthetic-silent-pcm.wav") && !persisted.contains("blob:"));
+    engine.close_tab(ordinary);
+    engine.switch_tab(id);
+    drop(loopback);
+    eprintln!("silent WAV PCM: ordinary site IPC denied and no local filename/Blob persisted in profile or history");
+
+    // Re-select and close the tab during active muted decoding. No output device is tested.
+    assert!(js_bool(
+        engine,
+        id,
+        "re-select local silent fixture",
+        "window.__lowSilentPlayerFixture.select()",
+        rx,
+        pump
+    ));
+    js_wait(
+        engine,
+        id,
+        "reselected actual metadata",
+        "document.getElementById('playerAudio').readyState>=1",
+        rx,
+        pump,
+    );
+    evaluate_player(engine, id, "window.__lowSilentPlayerFixture.play()");
+    js_wait(engine,id,"active muted media before close","!document.getElementById('playerAudio').paused&&document.getElementById('playerAudio').muted&&document.getElementById('playerAudio').currentTime>0.15",rx,pump);
+    engine.close_tab(id);
+    assert!(!engine.tabs.iter().any(|t| t.id == id));
+    eprintln!("PASS: actual native silent PCM WAV decode, muted clock, seek/pause/resume/stop/Blob clear, isolation, energy and active tab close. No OS picker or audible output proof.");
+}
+
+fn exercise(
+    spawner: Box<dyn ChildSpawner>,
+    root: &std::path::Path,
+    silent_codec: bool,
+    mut pump: impl FnMut(),
+) {
     eprintln!("player fixture: construct disposable engine");
     let mut store = Store::load_path(root.join("state.json")).unwrap();
     store.set_homepage("low://player");
+    if silent_codec {
+        store.toggle_bookmark(
+            "Synthetic codec bookmark",
+            "https://fixture.invalid/bookmark",
+        );
+    }
     let (tx, rx) = mpsc::channel();
     let proxy = Arc::new(move |event| {
         let _ = tx.send(event);
@@ -108,52 +392,56 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     );
     let id = engine.active;
     assert!(js_bool(&mut engine,id,"initial metadata-only UI","document.getElementById('playerFile')?.type==='file' && document.getElementById('playerPlay').disabled && !document.getElementById('playerAudio').hasAttribute('src') && document.body.dataset.playerVisible==='true'",&rx,&mut pump));
-    // Synthetic UI cannot invoke privileged commands; the player uses existing open-only policy.
-    eprintln!("player fixture: privileged command rejection and background tab");
-    let before = lock_store(&engine.ctx.store).settings().clone();
-    engine
-        .active_view()
-        .unwrap()
-        .evaluate_script("window.lowInternalSend?.({cmd:'set-theme',value:'light'})")
-        .unwrap();
-    engine.spawn_tab("low://home", 1100., 760.).unwrap();
-    engine.sync_chrome();
-    until(
-        &mut engine,
-        &rx,
-        &mut pump,
-        "background player after opening home",
-        |e| e.active != id && e.active_tab().is_some_and(|t| !t.loading),
-    );
-    assert_eq!(lock_store(&engine.ctx.store).settings().theme, before.theme);
-    assert!(js_bool(&mut engine,id,"hidden player policy","document.body.dataset.playerVisible==='false' && document.getElementById('playerAudio').paused",&rx,&mut pump));
-    assert!(engine
-        .tabs
-        .iter()
-        .find(|t| t.id == id)
-        .unwrap()
-        .blocker(engine.active)
-        .is_some());
-    // Apply real budget via the native command; visualization only changes policy.
-    eprintln!("player fixture: configure Full Potato via native energy command");
-    engine.energy_command(&json!({"action":"open"}));
-    engine.energy_command(&json!({"action":"configure","budget":{"mode":"potato","cpu":25,"ram":1024,"discard":true}}));
-    engine.sync_chrome();
-    assert!(js_bool(
-        &mut engine,
-        id,
-        "Full Potato policy",
-        "document.body.dataset.playerPotato==='true'",
-        &rx,
-        &mut pump
-    ));
-    eprintln!("player fixture: restore player after energy panel");
-    engine.energy_command(&json!({"action":"close"}));
-    engine.switch_tab(id);
-    assert!(js_bool(&mut engine,id,"restored player policy","document.body.dataset.playerVisible==='true' && document.body.dataset.playerPotato==='true' && !document.getElementById('playerAudio').hasAttribute('src')",&rx,&mut pump));
-    eprintln!("player fixture: close player tab");
-    engine.close_tab(id);
-    assert!(!engine.tabs.iter().any(|t| t.id == id));
+    if silent_codec {
+        exercise_silent_codec(&mut engine, id, root, &rx, &mut pump);
+    } else {
+        // Synthetic UI cannot invoke privileged commands; the player uses existing open-only policy.
+        eprintln!("player fixture: privileged command rejection and background tab");
+        let before = lock_store(&engine.ctx.store).settings().clone();
+        engine
+            .active_view()
+            .unwrap()
+            .evaluate_script("window.lowInternalSend?.({cmd:'set-theme',value:'light'})")
+            .unwrap();
+        engine.spawn_tab("low://home", 1100., 760.).unwrap();
+        engine.sync_chrome();
+        until(
+            &mut engine,
+            &rx,
+            &mut pump,
+            "background player after opening home",
+            |e| e.active != id && e.active_tab().is_some_and(|t| !t.loading),
+        );
+        assert_eq!(lock_store(&engine.ctx.store).settings().theme, before.theme);
+        assert!(js_bool(&mut engine,id,"hidden player policy","document.body.dataset.playerVisible==='false' && document.getElementById('playerAudio').paused",&rx,&mut pump));
+        assert!(engine
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .blocker(engine.active)
+            .is_some());
+        // Apply real budget via the native command; visualization only changes policy.
+        eprintln!("player fixture: configure Full Potato via native energy command");
+        engine.energy_command(&json!({"action":"open"}));
+        engine.energy_command(&json!({"action":"configure","budget":{"mode":"potato","cpu":25,"ram":1024,"discard":true}}));
+        engine.sync_chrome();
+        assert!(js_bool(
+            &mut engine,
+            id,
+            "Full Potato policy",
+            "document.body.dataset.playerPotato==='true'",
+            &rx,
+            &mut pump
+        ));
+        eprintln!("player fixture: restore player after energy panel");
+        engine.energy_command(&json!({"action":"close"}));
+        engine.switch_tab(id);
+        assert!(js_bool(&mut engine,id,"restored player policy","document.body.dataset.playerVisible==='true' && document.body.dataset.playerPotato==='true' && !document.getElementById('playerAudio').hasAttribute('src')",&rx,&mut pump));
+        eprintln!("player fixture: close player tab");
+        engine.close_tab(id);
+        assert!(!engine.tabs.iter().any(|t| t.id == id));
+    }
     #[cfg(windows)]
     let exit = engine.browser_exit();
     #[cfg(target_os = "linux")]
@@ -185,6 +473,25 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
 #[test]
 #[ignore = "requires native WebView2/WebKitGTK; metadata-only fixture, no playback"]
 fn native_player_policy() {
+    run_native_player(false);
+}
+
+#[test]
+#[ignore = "requires native WebView2/WebKitGTK; test-only silent PCM, muted, no audible output"]
+fn native_player_silent_codec() {
+    run_native_player(true);
+}
+
+fn run_native_player(silent_codec: bool) {
+    // The test-only hook is disabled again even on a failed assertion.
+    struct ResetFixture;
+    impl Drop for ResetFixture {
+        fn drop(&mut self) {
+            pages::enable_player_silent_fixture(false);
+        }
+    }
+    pages::enable_player_silent_fixture(silent_codec);
+    let _reset = ResetFixture;
     eprintln!("player fixture: create disposable profile directory");
     let root = tempfile::tempdir().unwrap();
     #[cfg(windows)]
@@ -200,13 +507,13 @@ fn native_player_policy() {
             .create_window(
                 Window::default_attributes()
                     .with_title("LOW player policy fixture")
-                    .with_visible(false),
+                    .with_visible(silent_codec),
             )
             .unwrap();
         std::fs::create_dir_all(root.path().join("native/sites")).unwrap();
         std::fs::create_dir_all(root.path().join("native/chrome")).unwrap();
         let spawner = crate::backend_winit::test_spawner(window, root.path().join("native"));
-        exercise(spawner, root.path(), || {
+        exercise(spawner, root.path(), silent_codec, || {
             let _ = events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
         });
     }
@@ -221,7 +528,7 @@ fn native_player_policy() {
         window.add(&fixed);
         window.show_all();
         let spawner = crate::backend_linux::test_spawner(fixed, root.path().join("native"));
-        exercise(spawner, root.path(), || {
+        exercise(spawner, root.path(), silent_codec, || {
             for _ in 0..64 {
                 if !gtk::events_pending() {
                     break;
