@@ -179,9 +179,13 @@ impl ApplicationHandler<AppEvent> for App {
 
         let dir = crate::profiles::active_webview_dir()
             .unwrap_or_else(|| crate::startup_error("Профиль недоступен."));
+        let dir = crate::profiles::native_webview_path(&dir)
+            .unwrap_or_else(|error| crate::startup_error(&error));
         let web_context = WebContext::new(Some(dir));
         let chrome_dir = crate::profiles::active_chrome_dir()
             .unwrap_or_else(|| crate::startup_error("Профиль оболочки недоступен."));
+        let chrome_dir = crate::profiles::native_webview_path(&chrome_dir)
+            .unwrap_or_else(|error| crate::startup_error(&error));
         let spawner = WinitSpawner {
             window,
             web_context,

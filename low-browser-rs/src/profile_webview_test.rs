@@ -203,7 +203,9 @@ fn exercise(
     };
     for (i, selection) in selections.into_iter().enumerate() {
         let profile = ProfileSession::open(root.path(), selection).unwrap();
-        let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
+        let mut context = WebContext::new(Some(
+            crate::profiles::native_webview_path(profile.webview_dir()).unwrap(),
+        ));
         let (view, ready) = make(&mut context);
         await_value(&ready, &mut pump);
         await_document(&view, &fixture.url, &mut pump);
@@ -423,7 +425,9 @@ fn reopen_profiles(
 ) {
     for (i, id) in ["work", "personal"].into_iter().enumerate() {
         let profile = ProfileSession::open(root, Selection::from_id(id).unwrap()).unwrap();
-        let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
+        let mut context = WebContext::new(Some(
+            crate::profiles::native_webview_path(profile.webview_dir()).unwrap(),
+        ));
         let (ready_tx, ready_rx) = mpsc::channel();
         let view = create(
             WebViewBuilder::new_with_web_context(&mut context)
@@ -652,7 +656,12 @@ fn profile_webview_control_child() {
                 .with_visible(true),
         )
         .unwrap();
-    let mut context = WebContext::new(Some(folder.join("webview"))); // exact v0.0.5-shaped legacy path.
+    let legacy_dir = folder.join("webview");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let normal =
+        crate::profiles::native_webview_path(&std::fs::canonicalize(&legacy_dir).unwrap()).unwrap();
+    let mut context = WebContext::new(Some(normal)); // ordinary Win32 path, as in v0.0.5 config_dir.
+
     let builder = if mode == "default" {
         WebViewBuilder::new()
     } else {
