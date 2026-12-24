@@ -24,6 +24,8 @@ mod resolve;
 mod store;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
+#[cfg(windows)]
+mod windows_shutdown;
 
 #[cfg(target_os = "linux")]
 mod backend_linux;

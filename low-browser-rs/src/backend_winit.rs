@@ -30,7 +30,24 @@ pub fn run(session: String) -> ! {
     {
         updater.finish();
     }
+    #[cfg(windows)]
+    let browser_exit = app.engine.as_ref().map(|engine| engine.browser_exit());
     drop(app.engine.take());
+    #[cfg(windows)]
+    {
+        if let Some(exit) = browser_exit {
+            let normal = exit.wait(
+                std::time::Duration::from_secs(12),
+                crate::windows_shutdown::pump_shutdown_messages,
+            );
+            if !normal {
+                // Leave the temporary marker for cleanup on a later launch if
+                // the engine did not finish releasing its profile directories.
+                crate::profiles::shutdown_deferred();
+                std::process::exit(0);
+            }
+        }
+    }
     crate::profiles::shutdown();
     std::process::exit(0);
 }

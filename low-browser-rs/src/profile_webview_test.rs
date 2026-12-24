@@ -194,6 +194,18 @@ fn exercise(
             probe(&view, Some(&marker), &mut pump),
             expected(Some(&marker))
         );
+        #[cfg(windows)]
+        {
+            let cookies = view.cookies_for_url(&fixture.url).unwrap();
+            let cookie = cookies
+                .iter()
+                .find(|c| c.name() == "low_probe")
+                .expect("native cookie is present");
+            assert!(
+                cookie.expires_datetime().is_some(),
+                "fixture cookie must be persistent"
+            );
+        }
         contexts.push(context);
         views.push(view);
         profiles.push(profile);
@@ -215,11 +227,21 @@ fn exercise(
         );
         drop(sibling);
     }
+    #[cfg(windows)]
+    let browser_exit = crate::windows_shutdown::BrowserExit::capture(views.iter());
     drop(views);
     drop(contexts);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        pump();
+    #[cfg(windows)]
+    assert!(
+        browser_exit.wait(Duration::from_secs(30), &mut pump),
+        "WebView2 did not confirm normal browser process exit"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            pump();
+        }
     }
     for profile in profiles {
         let path = profile.path().to_path_buf();

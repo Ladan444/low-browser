@@ -328,6 +328,14 @@ pub fn build_chrome_builder<'a>(
 }
 
 impl Engine {
+    #[cfg(windows)]
+    pub(crate) fn browser_exit(&self) -> crate::windows_shutdown::BrowserExit {
+        crate::windows_shutdown::BrowserExit::capture(
+            self.chrome
+                .iter()
+                .chain(self.tabs.iter().filter_map(|tab| tab.view.as_ref())),
+        )
+    }
     pub fn new(
         spawner: Box<dyn ChildSpawner>,
         session: String,

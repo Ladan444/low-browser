@@ -203,6 +203,15 @@ impl ProfileSession {
         &self.info
     }
 
+    #[cfg(windows)]
+    fn defer(self) {
+        let Self { lock, temp, .. } = self;
+        if let Some(temp) = temp {
+            let _ = temp.keep();
+        }
+        drop(lock);
+    }
+
     pub fn close(self) -> Result<(), String> {
         let Self {
             base,
@@ -369,6 +378,17 @@ pub fn shutdown() {
                 if let Err(error) = session.close() {
                     eprintln!("{error}");
                 }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn shutdown_deferred() {
+    if let Some(active) = ACTIVE.get() {
+        if let Ok(mut session) = active.lock() {
+            if let Some(session) = session.take() {
+                session.defer();
             }
         }
     }
