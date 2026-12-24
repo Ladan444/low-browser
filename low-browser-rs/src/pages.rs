@@ -62,7 +62,7 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
     format!(
         "<!doctype html>\n<html lang=\"ru\" data-theme=\"{theme}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{custom}\n{css}</style>\n</head>\n<body class=\"page-{crumb}\">\n\
+         <title>{title} — LOW-BROWSER</title>\n<style>{palette}\n{custom}\n{css}</style>\n</head>\n<body class=\"page-{crumb}{home_class}\">\n\
          <nav class=\"crumb\"><span class=\"prompt\">low:~$</span> low://{crumb}</nav>\n\
          <main>{content}</main>\n\
          <footer>LOW-BROWSER · тихо, локально, без метрик · <a href=\"low://help\">/help</a></footer>\n\
@@ -77,6 +77,7 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
         title = escape(title),
         crumb = escape(crumb),
         content = content,
+        home_class = if crumb == "home" && settings.home_backdrop.is_some() { " home-custom-backdrop" } else { "" },
         theme = settings.effective_theme().as_str(),
         custom = settings.active_palette().map(|palette| palette.css()).unwrap_or_default(),
         palette = THEME_CSS,
@@ -184,8 +185,36 @@ fn page_home(ctx: &PageCtx) -> String {
             )
         });
     let (clock, clock_script) = home_clock(&ctx.settings);
+    let backdrop = ctx
+        .settings
+        .home_backdrop
+        .as_ref()
+        .map(|background| {
+            format!(
+                r#"<div class="home-backdrop" style="{}" aria-hidden="true"></div>"#,
+                background.css()
+            )
+        })
+        .unwrap_or_default();
+    let side_graphic = if let Some(animation) = &ctx.settings.home_animation {
+        let (w, h) = animation.size();
+        format!(
+            r#"<figure class="ascii-field home-animation-field"><img id="home-animated-frame" src="{}" width="{w}" height="{h}" alt="" aria-hidden="true"><figcaption><span>LOW / GIF FIELD</span><span>{w} × {h} · {} кадров</span></figcaption></figure>
+        <script id="home-animation-data" type="application/json">{}</script><script>{}</script>"#,
+            animation.first_uri(),
+            animation.frame_count(),
+            animation.frames_json(),
+            include_str!("../assets/home-animation.js")
+        )
+    } else {
+        format!(
+            r#"<figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
+        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure>"#,
+            ratio = 166.2 / cols as f64
+        )
+    };
     let content = format!(
-        r#"<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
+        r#"{backdrop}<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
         <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div>{greeting}{clock}</header>
         <form class="promptline" onsubmit="event.preventDefault(); const v=this.q.value.trim(); if(v)send({{cmd:'open',value:v}})">
         <label class="prompt" for="q">low:~$</label>
@@ -194,14 +223,9 @@ fn page_home(ctx: &PageCtx) -> String {
         <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a><a href="low://player">Плеер</a></nav>
         <section id="home-bookmarks"><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}{signature}</section>
         <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b></div></div>
-        <figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
-        <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure></div>
+        {side_graphic}</div>
         <script>{personalization}</script>{clock_script}"#,
         wordmark = include_str!("../assets/wordmark.svg"),
-        portal = portal,
-        cols = cols,
-        rows = rows,
-        ratio = 166.2 / cols as f64,
         session = escape(&format!("{} · {}", ctx.session, profile.label)),
         greeting = home_greeting(&profile),
         signature = home_dev_signature(&ctx.bookmarks),
@@ -295,6 +319,51 @@ fn profile_controls() -> String {
         current = escape(&current.label),
         create_dialog = include_str!("../assets/profile-create-dialog.html"),
         create_script = include_str!("../assets/profile-create-dialog.js")
+    )
+}
+
+fn home_media_controls(settings: &Settings) -> String {
+    let backdrop = match &settings.home_backdrop {
+        Some(media) => {
+            if let Some(image) = media.image_data() {
+                format!(
+                    r#"<div class="home-media-preview"><img src="{image}" alt="Текущий локальный фон"><span>Локальный фон</span></div>"#
+                )
+            } else {
+                format!(
+                    r#"<div class="home-media-preview"><span class="home-color-sample" style="{}" aria-hidden="true"></span><span>Цвет фона</span></div>"#,
+                    media.css()
+                )
+            }
+        }
+        None => r#"<p class="muted">Фон темы DITHER NOIR.</p>"#.into(),
+    };
+    let animation = match &settings.home_animation {
+        Some(media) => {
+            let (w, h) = media.size();
+            format!(
+                r#"<div class="home-media-preview"><img src="{}" alt="Первый кадр локального GIF"><span>{w} × {h} · {} кадров (предпросмотр без движения)</span></div>"#,
+                media.first_uri(),
+                media.frame_count()
+            )
+        }
+        None => r#"<p class="muted">Используется ASCII-портал.</p>"#.into(),
+    };
+    let html = include_str!("../assets/home-media-settings.html")
+        .replace("__LOW_BACKDROP_PREVIEW__", &backdrop)
+        .replace(
+            "__LOW_CURRENT_COLOR__",
+            settings
+                .home_backdrop
+                .as_ref()
+                .and_then(|b| b.color())
+                .unwrap_or("#333333"),
+        )
+        .replace("__LOW_ANIMATION_PREVIEW__", &animation);
+    format!(
+        "{}<script>{}</script>",
+        html,
+        include_str!("../assets/home-media-settings.js")
     )
 }
 
@@ -421,9 +490,10 @@ fn page_settings(ctx: &PageCtx) -> String {
           <label class="compact-option"><input type="checkbox" id="home-clock-setting" {clock_checked}> Часы и дата</label>
           <p class="muted">Часы устройства, без сети и геолокации. Обновляются раз в минуту только на активной странице. Full Potato и уменьшенное движение показывают снимок времени.</p>
           <script>const homeClockBox=document.getElementById('home-clock-setting');window.lowHomeClockSetting=value=>{{homeClockBox.checked=value;}};homeClockBox.onchange=()=>send({{cmd:'set-home-clock',value:homeClockBox.checked}});</script>
-        </div><div class="settings-group">{}</div>"#,
+        </div><div class="settings-group">{}</div><div class="settings-group">{}</div>"#,
         escape(&s.homepage),
         include_str!("../assets/ascii-editor.html"),
+        home_media_controls(s),
         clock_checked = if s.home_clock { "checked" } else { "" },
     );
     let passwords = r#"<div class="settings-group"><h2>ЛОКАЛЬНЫЕ ПАРОЛИ</h2>
@@ -649,6 +719,45 @@ mod tests {
         assert!(html.contains("preload=\"metadata\""));
         assert!(!html.contains("autoplay"));
         assert!(!html.contains("<audio id=\"playerAudio\" src="));
+    }
+
+    #[test]
+    fn home_media_is_local_and_preserves_ascii_after_reset() {
+        let mut ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings {
+                home_backdrop: Some(
+                    crate::home_media::HomeBackdrop::from_color("#446688").unwrap(),
+                ),
+                home_animation: Some(
+                    crate::home_media::HomeAnimation::from_gif(
+                        &crate::home_media::synthetic_gif_fixture(),
+                    )
+                    .unwrap(),
+                ),
+                ascii_art: Some(crate::appearance::AsciiArt {
+                    rows: vec![" .,:;irsXA25hM#@".into()],
+                }),
+                ..Settings::default()
+            },
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let home = render("low://home", &ctx);
+        assert!(home.contains(r#"class="page-home home-custom-backdrop""#));
+        assert!(home.contains("background-color:#446688"));
+        assert!(home.contains(r#"id="home-animated-frame" src="data:image/png;base64,"#));
+        assert!(!home.contains(r#"<pre class="ascii-portal""#));
+        assert!(home.contains("let allowed = false"));
+        assert!(home.contains(include_str!("../assets/wordmark.svg")));
+        assert!(!render("low://about", &ctx).contains(r#"id="home-animated-frame""#));
+        ctx.settings.home_animation = None;
+        let home = render("low://home", &ctx);
+        assert!(home.contains("16 × 1"));
+        assert!(home.contains(r#"<pre class="ascii-portal""#));
     }
 
     #[test]

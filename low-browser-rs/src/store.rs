@@ -97,6 +97,10 @@ pub struct Settings {
     pub custom_palette: Option<Palette>,
     #[serde(default, deserialize_with = "read_ascii")]
     pub ascii_art: Option<AsciiArt>,
+    #[serde(default, deserialize_with = "read_home_backdrop")]
+    pub home_backdrop: Option<crate::home_media::HomeBackdrop>,
+    #[serde(default, deserialize_with = "read_home_animation")]
+    pub home_animation: Option<crate::home_media::HomeAnimation>,
     #[serde(default, deserialize_with = "read_css_extension")]
     pub css_extension: Option<crate::css_extension::CssExtension>,
     #[serde(default, deserialize_with = "read_budget")]
@@ -121,6 +125,21 @@ fn read_ascii<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AsciiArt>
     Ok(serde_json::from_value::<AsciiArt>(value)
         .ok()
         .filter(AsciiArt::valid))
+}
+
+fn read_home_backdrop<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::home_media::HomeBackdrop>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    // Native re-validation/re-encoding happens during deserialization.
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn read_home_animation<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::home_media::HomeAnimation>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 fn read_css_extension<'de, D: serde::Deserializer<'de>>(
@@ -173,6 +192,8 @@ impl Default for Settings {
             theme: Theme::default(),
             custom_palette: None,
             ascii_art: None,
+            home_backdrop: None,
+            home_animation: None,
             css_extension: None,
             power: Default::default(),
         }
@@ -354,6 +375,29 @@ impl Store {
             true
         } else {
             self.disk.settings.ascii_art = old;
+            false
+        }
+    }
+
+    pub fn set_home_backdrop(&mut self, backdrop: Option<crate::home_media::HomeBackdrop>) -> bool {
+        let old = std::mem::replace(&mut self.disk.settings.home_backdrop, backdrop);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_backdrop = old;
+            false
+        }
+    }
+
+    pub fn set_home_animation(
+        &mut self,
+        animation: Option<crate::home_media::HomeAnimation>,
+    ) -> bool {
+        let old = std::mem::replace(&mut self.disk.settings.home_animation, animation);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_animation = old;
             false
         }
     }
@@ -860,6 +904,81 @@ mod tests {
         assert!(disk.settings.custom_palette.is_none());
         assert!(disk.settings.ascii_art.is_none());
         assert_eq!(disk.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn home_media_persists_per_profile_and_reset_preserves_ascii() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let mut first = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        let other_path = b.path().join(FILE_NAME);
+        let art = AsciiArt {
+            rows: vec![" .,:;irsXA25hM#@".into()],
+        };
+        assert!(first.set_ascii_art(Some(art.clone())));
+        first.toggle_bookmark("fixture", "https://example.test/");
+        assert!(first.set_home_backdrop(
+            Some(
+                crate::home_media::HomeBackdrop::from_image(
+                    &crate::home_media::synthetic_png_fixture()
+                )
+                .unwrap()
+            )
+        ));
+        assert!(first.set_home_animation(Some(
+            crate::home_media::HomeAnimation::from_gif(&crate::home_media::synthetic_gif_fixture())
+                .unwrap()
+        )));
+        let mut reopened = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        assert_eq!(reopened.settings().ascii_art, Some(art.clone()));
+        assert!(reopened
+            .settings()
+            .home_backdrop
+            .as_ref()
+            .unwrap()
+            .image_data()
+            .is_some());
+        assert_eq!(
+            reopened
+                .settings()
+                .home_animation
+                .as_ref()
+                .unwrap()
+                .frame_count(),
+            4
+        );
+        assert!(Store::load_path(other_path.clone())
+            .unwrap()
+            .settings()
+            .home_animation
+            .is_none());
+        assert!(Store::load_path(other_path)
+            .unwrap()
+            .settings()
+            .home_backdrop
+            .is_none());
+        let serialized = std::fs::read_to_string(a.path().join(FILE_NAME)).unwrap();
+        assert!(!serialized.contains(&crate::home_media::synthetic_gif_fixture()));
+        assert!(reopened.set_home_animation(None));
+        assert!(reopened.set_home_backdrop(None));
+        let saved = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        assert_eq!(saved.settings().ascii_art, Some(art));
+        assert!(saved.settings().home_animation.is_none());
+        assert!(saved.settings().home_backdrop.is_none());
+        assert_eq!(saved.bookmarks().len(), 1);
+    }
+
+    #[test]
+    fn malformed_home_media_is_ignored_without_losing_other_preferences() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["search"] = "brave".into();
+        value["home_backdrop"] =
+            serde_json::json!({"kind":"color","color":"red;url(https://fixture.invalid)"});
+        value["home_animation"] = serde_json::json!([{"image":{"width":320,"height":240,"png":"not-png"},"delay_ms":100}]);
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.search, "brave");
+        assert!(settings.home_backdrop.is_none());
+        assert!(settings.home_animation.is_none());
     }
 
     #[test]

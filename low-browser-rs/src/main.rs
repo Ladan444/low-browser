@@ -14,6 +14,7 @@ mod bookmark_import;
 mod css_extension;
 mod energy;
 mod engine;
+mod home_media;
 mod ipc_policy;
 #[cfg(target_os = "linux")]
 mod linux_meter;

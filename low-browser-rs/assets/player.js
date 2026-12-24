@@ -17,7 +17,7 @@
   const setStatus=text=>{status.textContent=text;};
   function validFile(file){
     const ext=file?.name?.split('.').pop()?.toLowerCase();
-    return !!(file&&Number.isSafeInteger(file.size)&&file.size>0&&file.size<=cap&&allowed[ext]&&
+    return !!(file&&Number.isSafeInteger(file.size)&&file.size>0&&file.size<=cap&&Object.hasOwn(allowed,ext)&&
       (neutral.includes(file.type)||allowed[ext].includes(file.type)));
   }
   function seconds(n){

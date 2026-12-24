@@ -34,6 +34,8 @@ AppVersion=1.0
 DefaultDirName={localappdata}\LOW Compiler Version Probe
 PrivilegesRequired=lowest
 Output=no
+OutputDir=.
+OutputBaseFilename=low-compiler-version-probe-unused
 Uninstallable=no
 '@ | Set-Content -LiteralPath $probe -Encoding ascii
     $probeOutput = @(& $compilerPath '/O-' $probe 2>&1 | ForEach-Object { $_.ToString() })
@@ -44,10 +46,15 @@ Uninstallable=no
     if ($probeExit -ne 0 -or $versionLines.Count -ne 1 -or $versionLines[0] -notmatch '^Compiler engine version: Inno Setup(?: 6)? 6\.7\.4(?:\.0)?\s*$') {
         throw 'Expected exact Inno Setup engine 6.7.4 from successful no-output probe.'
     }
-    # Enumerate hidden files and directories too: /O- may produce only our input.
+    # Inno 6.7.4 initializes OutputDir even with Output=no (tagged source:
+    # Compiler.SetupCompiler.pas, default OutputDir='Output', MkDirs at 8381).
+    # OutputDir=. resolves to this already-created unique probe directory.
+    # Keep /O- and require exactly our input; do not allow generated artifacts.
     $entries = @([IO.Directory]::EnumerateFileSystemEntries($probeDir))
     if ($entries.Count -ne 1 -or $entries[0] -ine $probe -or ![IO.File]::Exists($probe)) {
-        throw 'Unexpected output from no-output compiler probe.'
+        # Only sanitized basenames of this synthetic probe directory, not arbitrary paths.
+        $entryNames = @($entries | ForEach-Object { [IO.Path]::GetFileName($_) -replace '[^A-Za-z0-9._-]', '?' })
+        throw "Unexpected output from no-output compiler probe: $($entryNames -join ', ')."
     }
     Write-Host 'Pinned Inno Setup compiler engine 6.7.4 verified.'
 } finally {

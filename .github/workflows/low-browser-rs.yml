@@ -43,7 +43,7 @@ jobs:
           node-version: '22'
       - name: Validate local personalization
         working-directory: low-browser-rs
-        run: node --test tools/appearance.test.cjs tools/home-personalization.test.cjs tools/player.test.cjs tools/home-clock.test.cjs
+        run: node --test tools/appearance.test.cjs tools/home-personalization.test.cjs tools/player.test.cjs tools/home-clock.test.cjs tools/home-animation.test.cjs tools/settings-easter-trigger.test.cjs
       - name: Test workspace
         id: workspace
         working-directory: low-browser-rs

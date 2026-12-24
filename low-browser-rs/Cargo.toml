@@ -24,6 +24,9 @@ ureq = { version = "3", default-features = false, features = ["rustls", "socks-p
 sha2 = "0.11"
 semver = "1"
 base64 = "0.23.1"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+crc32fast = "=1.5.6"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 winit = "0.30"

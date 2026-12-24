@@ -45,7 +45,7 @@ test('user selection, explicit play and bounded local file lifecycle',async()=>{
   const f=fixture(),{el}=f;f.visible();
   assert.equal(el('playerPlay').disabled,true);
   await f.select(mp3,false);assert.equal(f.urls.length,0);
-  for(const file of [{...mp3,size:0},{...mp3,size:128*1024*1024+1},{...mp3,type:'text/html'},{...mp3,name:'bad.exe'}]){
+  for(const file of [{...mp3,size:0},{...mp3,size:128*1024*1024+1},{...mp3,type:'text/html'},{...mp3,name:'bad.exe'}, {...mp3,name:'bad.constructor',type:''}, {...mp3,name:'bad.__proto__',type:'application/octet-stream'}, {...mp3,name:'bad.constructor',type:'audio/mpeg'}, {...mp3,name:'bad.__proto__',type:'audio/mpeg'}]){
     await f.select(file);assert.equal(f.urls.length,0);
   }
   await f.select(mp3);assert.equal(f.urls.length,1);assert.equal(el('playerAudio').paused,true);

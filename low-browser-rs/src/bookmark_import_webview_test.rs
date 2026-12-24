@@ -456,6 +456,166 @@ fn assert_home_clock(
     );
 }
 
+fn assert_home_media(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    path: &std::path::Path,
+) {
+    // All files are generated synthetic fixtures, no actual user media.
+    let ascii = lock_store(&engine.ctx.store).settings().ascii_art.clone();
+    let original_power = lock_store(&engine.ctx.store).settings().power;
+    let send_chrome = |engine: &Engine, msg: Value| {
+        let quoted = serde_json::to_string(&msg.to_string()).unwrap();
+        engine
+            .chrome
+            .as_ref()
+            .unwrap()
+            .evaluate_script(&format!("window.ipc.postMessage({quoted})"))
+            .unwrap();
+    };
+
+    post(
+        engine,
+        json!({"cmd":"set-home-background-color","value":"#446688","confirmed":false}),
+    );
+    drain(engine, rx, pump);
+    assert!(lock_store(&engine.ctx.store)
+        .settings()
+        .home_backdrop
+        .is_none());
+    let doc = engine.active_settings_document().unwrap().1;
+    post(
+        engine,
+        json!({"cmd":"set-home-background-image","value":crate::home_media::synthetic_png_fixture(),"confirmed":true}),
+    );
+    until(engine, rx, pump, "native local background saved", |e| {
+        e.active_settings_document()
+            .is_some_and(|(_, new)| new > doc)
+            && lock_store(&e.ctx.store).settings().home_backdrop.is_some()
+    });
+    let doc = engine.active_settings_document().unwrap().1;
+    post(
+        engine,
+        json!({"cmd":"set-home-animation","value":crate::home_media::synthetic_gif_fixture(),"confirmed":true}),
+    );
+    until(engine, rx, pump, "native local GIF saved", |e| {
+        e.active_settings_document()
+            .is_some_and(|(_, new)| new > doc)
+            && lock_store(&e.ctx.store).settings().home_animation.is_some()
+    });
+    let persisted = Store::load_path(path.to_path_buf()).unwrap();
+    assert!(persisted.settings().home_backdrop.is_some());
+    assert_eq!(
+        persisted
+            .settings()
+            .home_animation
+            .as_ref()
+            .unwrap()
+            .frame_count(),
+        4
+    );
+    assert_eq!(persisted.settings().ascii_art, ascii);
+
+    // Force Normal explicitly for this isolated fixture. The native document
+    // starts static until an active-home authorization is signaled.
+    assert!(lock_store(&engine.ctx.store).set_power(crate::energy::Budget::default()));
+    post(engine, json!({"cmd":"open","value":"low://home"}));
+    until(engine, rx, pump, "active native home media", |e| {
+        e.active_tab().is_some_and(|t| {
+            !t.loading && t.url == "low://home" && t.home_motion == Some((t.document, true))
+        })
+    });
+    assert_eq!(evaluate_active(engine,rx,pump,
+        "document.body.classList.contains('home-custom-backdrop') && !!document.getElementById('home-animated-frame') && !document.querySelector('.ascii-portal')"),
+        Value::Bool(true));
+    send_chrome(engine, json!({"cmd":"energy","action":"open"}));
+    until(
+        engine,
+        rx,
+        pump,
+        "home animation paused by native overlay",
+        |e| {
+            e.panel
+                && e.active_tab()
+                    .is_some_and(|t| t.home_motion == Some((t.document, false)))
+        },
+    );
+    send_chrome(
+        engine,
+        json!({"cmd":"energy","action":"configure","budget":{"mode":"potato","cpu":25,"ram":1024,"discard":false}}),
+    );
+    until(engine, rx, pump, "native Full Potato configured", |e| {
+        lock_store(&e.ctx.store).settings().power.mode == crate::energy::Mode::Potato
+    });
+    send_chrome(engine, json!({"cmd":"energy","action":"close"}));
+    until(
+        engine,
+        rx,
+        pump,
+        "native home remains static in Full Potato",
+        |e| {
+            !e.panel
+                && e.active_tab()
+                    .is_some_and(|t| t.home_motion == Some((t.document, false)))
+        },
+    );
+    drain(engine, rx, pump);
+    assert_eq!(evaluate_active(engine,rx,pump,
+        "document.getElementById('home-animated-frame').src === 'data:image/png;base64,'+JSON.parse(document.getElementById('home-animation-data').textContent)[0][0]"),
+        Value::Bool(true));
+
+    // Restore the existing profile budget and the ASCII portal before the
+    // original bookmark/CSS test continues.
+    send_chrome(engine, json!({"cmd":"energy","action":"open"}));
+    until(
+        engine,
+        rx,
+        pump,
+        "open power for fixture restoration",
+        |e| e.panel,
+    );
+    send_chrome(
+        engine,
+        json!({"cmd":"energy","action":"configure","budget":original_power}),
+    );
+    until(engine, rx, pump, "restore fixture power budget", |e| {
+        lock_store(&e.ctx.store).settings().power == original_power
+    });
+    send_chrome(engine, json!({"cmd":"energy","action":"close"}));
+    until(engine, rx, pump, "close restored power panel", |e| !e.panel);
+    post(engine, json!({"cmd":"open","value":"low://settings"}));
+    until(
+        engine,
+        rx,
+        pump,
+        "return to settings after home media",
+        |e| e.active_settings_document().is_some(),
+    );
+    let doc = engine.active_settings_document().unwrap().1;
+    post(
+        engine,
+        json!({"cmd":"reset-home-animation","value":"","confirmed":true}),
+    );
+    until(engine, rx, pump, "local GIF reset", |e| {
+        e.active_settings_document()
+            .is_some_and(|(_, new)| new > doc)
+            && lock_store(&e.ctx.store).settings().home_animation.is_none()
+    });
+    let doc = engine.active_settings_document().unwrap().1;
+    post(
+        engine,
+        json!({"cmd":"reset-home-background","value":"","confirmed":true}),
+    );
+    until(engine, rx, pump, "local background reset", |e| {
+        e.active_settings_document()
+            .is_some_and(|(_, new)| new > doc)
+            && lock_store(&e.ctx.store).settings().home_backdrop.is_none()
+    });
+    assert_eq!(lock_store(&engine.ctx.store).settings().ascii_art, ascii);
+    choose_settings_section(engine, rx, pump, "import");
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     let fixture = Fixture::new();
     let path = root.join("state.json");
@@ -514,6 +674,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         assert_eq!(saved.bookmarks().len(), 1);
         assert_eq!(saved.bookmarks()[0].title, "Original");
     }
+    assert_home_media(&mut engine, &rx, &mut pump, &path);
     let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
         <DT><A HREF="https://fixture.invalid/existing">Overwriting is forbidden</A>
         <DT><A HREF="https://fixture.invalid/new">New &amp; useful</A>

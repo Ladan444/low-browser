@@ -84,6 +84,11 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "reset-custom-theme"
                 | "set-ascii-art"
                 | "reset-ascii-art"
+                | "set-home-background-color"
+                | "set-home-background-image"
+                | "reset-home-background"
+                | "set-home-animation"
+                | "reset-home-animation"
                 | "open-profile"
                 | "create-profile"
                 | "open-temporary-profile"
@@ -222,6 +227,30 @@ impl Shortcut {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn home_media_changes_are_settings_only() {
+        for cmd in [
+            "set-home-background-color",
+            "set-home-background-image",
+            "reset-home-background",
+            "set-home-animation",
+            "reset-home-animation",
+        ] {
+            assert!(super::allow(super::Source::Settings, cmd));
+            for source in [
+                super::Source::Untrusted,
+                super::Source::Chrome,
+                super::Source::Shortcut,
+                super::Source::Home,
+                super::Source::Bookmarks,
+                super::Source::History,
+                super::Source::Internal,
+            ] {
+                assert!(!super::allow(source, cmd));
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn exact_sources_only() {

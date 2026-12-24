@@ -83,6 +83,7 @@ struct TabView {
     // A replacement WebView must never inherit callbacks queued by its predecessor.
     instance: u64,
     document: u64,
+    home_motion: Option<(u64, bool)>,
     // Expected Started + Finished sequence for an explicit GET issued by LOW.
     // A later in-page navigation may be a POST and is only eligible for suspension.
     #[cfg(any(windows, target_os = "linux"))]
@@ -572,6 +573,7 @@ impl Engine {
             clipped: self.expanded,
             instance: id,
             document: 0,
+            home_motion: None,
             #[cfg(any(windows, target_os = "linux"))]
             reloadable_document: 2,
             loading: true,
@@ -734,6 +736,7 @@ impl Engine {
             return false;
         };
         tab.instance = instance;
+        tab.home_motion = None;
         #[cfg(any(windows, target_os = "linux"))]
         {
             tab.reloadable_document = tab.document + 2;
@@ -791,6 +794,7 @@ impl Engine {
 
     // The full snapshot remains authoritative on startup, restore and IPC recovery.
     fn sync_selection(&mut self, previous: u64, index: usize) -> bool {
+        self.sync_home_motion();
         let Some(chrome) = &self.chrome else {
             return false;
         };
@@ -1716,6 +1720,59 @@ impl Engine {
             }
             return CommandOutcome::Done;
         }
+        if matches!(
+            cmd,
+            "set-home-background-color"
+                | "set-home-background-image"
+                | "reset-home-background"
+                | "set-home-animation"
+                | "reset-home-animation"
+        ) {
+            if settings
+                && !chrome
+                && self.active_settings_document().is_some()
+                && message["confirmed"] == true
+            {
+                let value = message["value"].as_str().unwrap_or("");
+                let saved = match cmd {
+                    "set-home-background-color" => {
+                        crate::home_media::HomeBackdrop::from_color(value).map(|backdrop| {
+                            lock_store(&self.ctx.store).set_home_backdrop(Some(backdrop))
+                        })
+                    }
+                    "set-home-background-image" => {
+                        crate::home_media::HomeBackdrop::from_image(value).map(|backdrop| {
+                            lock_store(&self.ctx.store).set_home_backdrop(Some(backdrop))
+                        })
+                    }
+                    "reset-home-background" => {
+                        Ok(lock_store(&self.ctx.store).set_home_backdrop(None))
+                    }
+                    "set-home-animation" => {
+                        crate::home_media::HomeAnimation::from_gif(value).map(|animation| {
+                            lock_store(&self.ctx.store).set_home_animation(Some(animation))
+                        })
+                    }
+                    "reset-home-animation" => {
+                        Ok(lock_store(&self.ctx.store).set_home_animation(None))
+                    }
+                    _ => unreachable!(),
+                };
+                match saved {
+                    Ok(saved) => self.appearance_result(saved),
+                    Err(error) => {
+                        self.set_status(format!("[ error ] {error}"));
+                        self.sync_chrome();
+                    }
+                }
+            }
+            // Original source bytes are not retained in parsed IPC storage.
+            if let Some(Value::String(value)) = message.get_mut("value") {
+                use zeroize::Zeroize;
+                value.zeroize();
+            }
+            return CommandOutcome::Done;
+        }
         let value = message
             .get("value")
             .and_then(Value::as_str)
@@ -2266,9 +2323,52 @@ impl Engine {
         }
     }
 
+    fn sync_home_motion(&mut self) {
+        let (has_animation, permitted) = {
+            let store = lock_store(&self.ctx.store);
+            let configured = store.settings().home_animation.is_some();
+            (
+                configured,
+                configured
+                    && store.settings().power.mode != crate::energy::Mode::Potato
+                    && !self.panel
+                    && self.vault.is_none(),
+            )
+        };
+        // A newly rendered GIF starts on its first frame, and cannot animate
+        // until the native owner permits this exact active home document.
+        // Deduplicate notifications so resource-meter ticks do no extra work.
+        let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+        for tab in &mut self.tabs {
+            if tab.url != "low://home" {
+                tab.home_motion = None;
+                continue;
+            }
+            if tab.loading || (!has_animation && tab.home_motion.is_none()) {
+                continue;
+            }
+            let Some(view) = &tab.view else { continue };
+            if view.url().ok().is_some_and(|url| {
+                crate::ipc_policy::page_source(&url, cfg!(windows))
+                    == crate::ipc_policy::Source::Home
+            }) {
+                let allow = permitted && tab.id == self.active;
+                let state = (tab.document, allow);
+                if tab.home_motion != Some(state)
+                    && view
+                        .evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/')window.lowHomeMotion?.({allow})"))
+                        .is_ok()
+                {
+                    tab.home_motion = Some(state);
+                }
+            }
+        }
+    }
+
     fn sync_chrome(&mut self) {
         self.sync_home_clock();
         self.sync_player_state();
+        self.sync_home_motion();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
