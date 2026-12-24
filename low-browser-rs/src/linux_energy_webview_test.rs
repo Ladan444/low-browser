@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use std::{
     io::{Read, Write},
     net::TcpListener,
-    sync::mpsc,
+    sync::{atomic::AtomicUsize, mpsc},
     time::{Duration, Instant},
 };
 use wry::WebViewExtUnix;
@@ -57,6 +57,7 @@ fn energy_fixture_waits_for_complete_fragmented_headers() {
 struct Fixture {
     root: String,
     stop: Arc<AtomicBool>,
+    accepted: Arc<AtomicUsize>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Fixture {
@@ -66,10 +67,13 @@ impl Fixture {
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_in_worker = accepted.clone();
         let worker = std::thread::spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
+            while !flag.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        accepted_in_worker.fetch_add(1, Ordering::Relaxed);
                         if stream
                             .set_write_timeout(Some(Duration::from_secs(2)))
                             .is_err()
@@ -108,20 +112,97 @@ impl Fixture {
         Self {
             root,
             stop,
+            accepted,
             worker: Some(worker),
         }
     }
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.root, path)
     }
+
+    fn shutdown(&mut self) -> Result<(), &'static str> {
+        self.stop.store(true, Ordering::Release);
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() {
+            if Instant::now() >= deadline {
+                // The caller must fail the test, not wait indefinitely in a
+                // destructor or treat a detached worker as successful cleanup.
+                return Err("loopback worker failed to finish before shutdown deadline");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().map_err(|_| "loopback worker panicked")
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        // Explicit shutdown is required in the success path. Only provide
+        // bounded cleanup during early failures, without panicking twice.
+        if let Err(error) = self.shutdown() {
+            if std::thread::panicking() {
+                eprintln!("energy fixture: shutdown during failure: {error}");
+            } else {
+                panic!("energy fixture: {error}");
+            }
         }
     }
+}
+
+#[test]
+fn energy_fixture_shutdown_joins_worker_with_incomplete_request() {
+    let mut fixture = Fixture::new();
+    let mut stream =
+        std::net::TcpStream::connect(fixture.root.trim_start_matches("http://")).unwrap();
+    stream
+        .write_all(b"GET /form HTTP/1.1\r\nHost: fixture\r\n")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while fixture.accepted.load(Ordering::Relaxed) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "loopback worker never accepted fixture connection"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Leave the actual request incomplete and the connection open. Read
+    // timeout releases the worker; shutdown must successfully join it.
+    let started = Instant::now();
+    fixture.shutdown().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    fixture.shutdown().unwrap();
+    drop(stream);
+}
+
+fn pump_native_shutdown(duration: Duration) {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        for _ in 0..64 {
+            if Instant::now() >= deadline || !gtk::events_pending() {
+                break;
+            }
+            gtk::main_iteration_do(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// Diagnostics only: direct children of our test process, with no names or
+// command lines. Missing/racing proc entries mean "unknown", not zero.
+fn direct_child_count() -> Option<usize> {
+    let mut children = std::collections::HashSet::new();
+    for (i, task) in std::fs::read_dir("/proc/self/task").ok()?.enumerate() {
+        if i >= 4096 {
+            return None;
+        }
+        let raw = std::fs::read_to_string(task.ok()?.path().join("children")).ok()?;
+        for pid in raw.split_whitespace() {
+            children.insert(pid.parse::<u32>().ok()?);
+        }
+    }
+    Some(children.len())
 }
 fn tick(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>) {
     // Continuous GTK/WebKit events or channel traffic must not starve the
@@ -201,7 +282,7 @@ fn native_linux_energy() {
     eprintln!("energy fixture: GTK init");
     gtk::init().unwrap();
     eprintln!("energy fixture: GTK initialized, constructing native engine");
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     let root = tempfile::tempdir().unwrap();
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     let fixed = gtk::Fixed::new();
@@ -265,7 +346,7 @@ fn native_linux_energy() {
     // The live meter at least sees its own RSS/CPU; browser children may have
     // transient races and report partial. No hard caps or process manipulation.
     let (meter_tx, meter_rx) = mpsc::channel();
-    let _meter = crate::linux_meter::start(
+    let meter = crate::linux_meter::start(
         Arc::new(move |e| {
             let _ = meter_tx.send(e);
         }),
@@ -445,8 +526,39 @@ fn native_linux_energy() {
         );
         assert!(tab(&engine, id).view.is_some());
     }
-    eprintln!("energy fixture: native engine teardown");
+    // Every native acceptance assertion above remains mandatory. Give GTK
+    // time to dispatch WebKit's asynchronous process-exit/finalizer events
+    // after dropping the views/contexts, as the profile fixture already does.
+    eprintln!("energy fixture: stop standalone meter");
+    drop(meter);
+    eprintln!(
+        "energy fixture: native engine teardown; direct children {:?}",
+        direct_child_count()
+    );
     drop(engine);
+    eprintln!("energy fixture: native engine dropped; stop loopback worker");
+    fixture.shutdown().expect("native energy loopback shutdown");
+    eprintln!("energy fixture: loopback worker joined; pump native teardown");
+    pump_native_shutdown(Duration::from_secs(2));
+    eprintln!(
+        "energy fixture: native teardown pump complete; direct children {:?}",
+        direct_child_count()
+    );
+    eprintln!("energy fixture: close GTK window");
     window.close();
-    eprintln!("energy fixture: native engine teardown complete");
+    pump_native_shutdown(Duration::from_millis(500));
+    eprintln!("energy fixture: drop GTK window wrapper");
+    drop(window);
+    pump_native_shutdown(Duration::from_millis(500));
+    eprintln!(
+        "energy fixture: GTK wrapper dropped; direct children {:?}",
+        direct_child_count()
+    );
+    drop(rx);
+    drop(meter_rx);
+    drop(fixture);
+    eprintln!("energy fixture: remove disposable native profile directory");
+    root.close()
+        .expect("native energy temporary profile cleanup");
+    eprintln!("energy fixture: all explicit teardown complete");
 }

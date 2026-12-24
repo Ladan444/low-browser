@@ -173,6 +173,105 @@ fn assert_settings_ready(
     );
 }
 
+/// Read-only readiness probe for a particular Settings document. A WebKit
+/// context can be destroyed between a native load event and JS evaluation,
+/// producing an empty callback. Retry only this harmless probe, never the
+/// actual action scripts or the strict evaluate_active assertions.
+fn read_settings_readiness(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    generation: (u64, u64),
+    script: &str,
+    deadline: Instant,
+) -> Option<Value> {
+    let (tx, result) = mpsc::channel();
+    engine
+        .active_view()
+        .unwrap()
+        .evaluate_script_with_callback(script, move |value| {
+            let _ = tx.send(value);
+        })
+        .unwrap();
+    loop {
+        tick(engine, rx, pump);
+        if engine.active_settings_document() != Some(generation) {
+            // A newer document invalidates this read-only result.
+            return None;
+        }
+        match result.try_recv() {
+            Ok(value) if value.trim().is_empty() => return None,
+            Ok(value) => {
+                return Some(
+                    serde_json::from_str(&value).expect("native Settings readiness JSON callback"),
+                )
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                panic!("native Settings readiness callback disconnected")
+            }
+            Err(mpsc::TryRecvError::Empty) => (),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native Settings readiness callback timed out"
+        );
+    }
+}
+
+fn wait_settings_renderer_ready(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    instance: u64,
+    min_document: u64,
+    stage: &str,
+) {
+    let expected = serde_json::to_string(&view_url("low://settings")).unwrap();
+    let script = format!(
+        r#"(() => {{
+        return {{settings:location.href==={expected}||location.href==={expected}+'/',
+          complete:document.readyState==='complete',
+          authenticated:typeof window.lowInternalSend==='function',
+          css:typeof document.getElementById('lowCssFiles')?.onchange==='function',
+          bookmark:!!document.getElementById('bookmarkFile'),
+          datatransfer:typeof DataTransfer==='function',
+          homeMedia:!!document.getElementById('home-media-editor'),
+          backgroundReset:!!document.getElementById('home-background-reset'),
+          gifReset:!!document.getElementById('home-animation-reset'),
+          navigation:!!document.getElementById('settingsSection')&&!!document.querySelector('[data-settings-target="import"]')&&!!document.querySelector('[data-settings-panel="import"]'),
+          selection:[...document.querySelectorAll('[data-settings-target][aria-current="page"]')].length===1
+        }};
+    }})()"#
+    );
+    let expected_dom = json!({"settings":true,"complete":true,"authenticated":true,
+        "css":true,"bookmark":true,"datatransfer":true,"homeMedia":true,
+        "backgroundReset":true,"gifReset":true,"navigation":true,"selection":true});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = Value::Null;
+    eprintln!("[native bookmark/CSS] wait: Settings renderer ready after {stage}");
+    loop {
+        tick(engine, rx, pump);
+        if let Some(generation) = engine
+            .active_settings_document()
+            .filter(|(id, doc)| *id == instance && *doc >= min_document)
+        {
+            if let Some(dom) =
+                read_settings_readiness(engine, rx, pump, generation, &script, deadline)
+            {
+                if dom == expected_dom {
+                    return;
+                }
+                last = dom;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native Settings renderer did not become ready after {stage}: {last}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn choose_settings_section(
     engine: &mut Engine,
     rx: &mpsc::Receiver<AppEvent>,
@@ -484,26 +583,50 @@ fn assert_home_media(
         .settings()
         .home_backdrop
         .is_none());
-    let doc = engine.active_settings_document().unwrap().1;
+    let (instance, doc) = engine.active_settings_document().unwrap();
+    wait_settings_renderer_ready(
+        engine,
+        rx,
+        pump,
+        instance,
+        doc,
+        "initial home media settings",
+    );
     post(
         engine,
         json!({"cmd":"set-home-background-image","value":crate::home_media::synthetic_png_fixture(),"confirmed":true}),
     );
     until(engine, rx, pump, "native local background saved", |e| {
         e.active_settings_document()
-            .is_some_and(|(_, new)| new > doc)
+            .is_some_and(|(id, new)| id == instance && new >= doc.saturating_add(2))
             && lock_store(&e.ctx.store).settings().home_backdrop.is_some()
     });
-    let doc = engine.active_settings_document().unwrap().1;
+    wait_settings_renderer_ready(
+        engine,
+        rx,
+        pump,
+        instance,
+        doc.saturating_add(2),
+        "native local background saved",
+    );
+    let (instance, doc) = engine.active_settings_document().unwrap();
     post(
         engine,
         json!({"cmd":"set-home-animation","value":crate::home_media::synthetic_gif_fixture(),"confirmed":true}),
     );
     until(engine, rx, pump, "native local GIF saved", |e| {
         e.active_settings_document()
-            .is_some_and(|(_, new)| new > doc)
+            .is_some_and(|(id, new)| id == instance && new >= doc.saturating_add(2))
             && lock_store(&e.ctx.store).settings().home_animation.is_some()
     });
+    wait_settings_renderer_ready(
+        engine,
+        rx,
+        pump,
+        instance,
+        doc.saturating_add(2),
+        "native local GIF saved",
+    );
     let persisted = Store::load_path(path.to_path_buf()).unwrap();
     assert!(persisted.settings().home_backdrop.is_some());
     assert_eq!(
@@ -627,34 +750,66 @@ fn assert_home_media(
     });
     send_chrome(engine, json!({"cmd":"energy","action":"close"}));
     until(engine, rx, pump, "close restored power panel", |e| !e.panel);
+    let (home_instance, home_document) = engine
+        .active_tab()
+        .map(|t| (t.instance, t.document))
+        .unwrap();
     post(engine, json!({"cmd":"open","value":"low://settings"}));
     until(
         engine,
         rx,
         pump,
         "return to settings after home media",
-        |e| e.active_settings_document().is_some(),
+        |e| {
+            e.active_settings_document().is_some_and(|(id, doc)| {
+                id == home_instance && doc >= home_document.saturating_add(2)
+            })
+        },
     );
-    let doc = engine.active_settings_document().unwrap().1;
+    wait_settings_renderer_ready(
+        engine,
+        rx,
+        pump,
+        home_instance,
+        home_document.saturating_add(2),
+        "return from home",
+    );
+    let (instance, doc) = engine.active_settings_document().unwrap();
     post(
         engine,
         json!({"cmd":"reset-home-animation","value":"","confirmed":true}),
     );
     until(engine, rx, pump, "local GIF reset", |e| {
         e.active_settings_document()
-            .is_some_and(|(_, new)| new > doc)
+            .is_some_and(|(id, new)| id == instance && new >= doc.saturating_add(2))
             && lock_store(&e.ctx.store).settings().home_animation.is_none()
     });
-    let doc = engine.active_settings_document().unwrap().1;
+    wait_settings_renderer_ready(
+        engine,
+        rx,
+        pump,
+        instance,
+        doc.saturating_add(2),
+        "local GIF reset",
+    );
+    let (instance, doc) = engine.active_settings_document().unwrap();
     post(
         engine,
         json!({"cmd":"reset-home-background","value":"","confirmed":true}),
     );
     until(engine, rx, pump, "local background reset", |e| {
         e.active_settings_document()
-            .is_some_and(|(_, new)| new > doc)
+            .is_some_and(|(id, new)| id == instance && new >= doc.saturating_add(2))
             && lock_store(&e.ctx.store).settings().home_backdrop.is_none()
     });
+    wait_settings_renderer_ready(
+        engine,
+        rx,
+        pump,
+        instance,
+        doc.saturating_add(2),
+        "local background reset",
+    );
     assert_eq!(lock_store(&engine.ctx.store).settings().ascii_art, ascii);
     choose_settings_section(engine, rx, pump, "import");
 }
