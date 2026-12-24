@@ -10,6 +10,8 @@
 
 mod appearance;
 mod assets;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod autofill_tab_tracker;
 mod bookmark_import;
 mod css_extension;
 mod energy;
@@ -34,7 +36,10 @@ mod store;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
 mod vault;
+mod vault_access;
 mod vault_native;
+#[cfg(test)]
+mod vault_selection;
 #[cfg(windows)]
 mod windows_shutdown;
 mod zapret_info;

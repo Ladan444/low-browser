@@ -64,6 +64,366 @@ fn evaluate_chrome(
         );
     }
 }
+
+// Observe only the explicit staging command from real separate Wry sources.
+// Production's IPC allowlist still rejects it. This fixture-only interception
+// proves source separation; a raw Chrome post simulates the final trusted
+// gesture, while the actual fixture renderer must reject scripted clicks.
+fn selection_event(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    duration: Duration,
+) -> Option<(crate::ipc_policy::Source, Value)> {
+    use crate::ipc_policy::Source;
+    let deadline = Instant::now() + duration;
+    loop {
+        pump();
+        for event in rx.try_iter() {
+            let payload = match &event {
+                AppEvent::Chrome(body) => Some((Source::Chrome, body)),
+                AppEvent::TrustedPage(_, source, body) => Some((*source, body)),
+                AppEvent::Ipc(_, body) => Some((Source::Untrusted, body)),
+                _ => None,
+            };
+            if let Some((source, body)) = payload {
+                if body.contains("\"vault-selection-research\"") {
+                    if let Ok(value) = serde_json::from_str::<Value>(body) {
+                        if value["cmd"] == "vault-selection-research" {
+                            return Some((source, value));
+                        }
+                    }
+                }
+            }
+            let _ = engine.handle_event(event);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+    }
+}
+fn selection_reply(
+    worker: &crate::vault_selection::Worker,
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+) -> crate::vault_selection::Reply {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        tick(engine, rx, pump);
+        if let Ok(reply) = worker.reply.try_recv() {
+            return reply;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "synthetic selection OS worker timed out"
+        );
+    }
+}
+fn selection_fixture(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, pump: &mut impl FnMut()) {
+    use crate::{
+        ipc_policy::Source,
+        vault::VaultError,
+        vault_access::ProfileBinding,
+        vault_selection::{Authority, Reply, Target, Worker},
+    };
+    const A: &str = "https://selection-fixture.invalid:444/login";
+    const B: &str = "https://selection-fixture.invalid:445/login";
+    const USER: &str = "synthetic <account> only";
+    const PASS: &str = "LOW-SYNTHETIC-SELECTION-ONLY";
+    for source in [
+        Source::Chrome,
+        Source::Untrusted,
+        Source::Settings,
+        Source::Home,
+    ] {
+        assert!(
+            !crate::ipc_policy::allow(source, "vault-selection-research"),
+            "research selection must remain unreachable through production IPC"
+        );
+    }
+    let profile = ProfileBinding::active().unwrap();
+    let mut authority = Authority::default();
+
+    // Seed two real disposable OS-store records in the existing manual UI
+    // under the engine's actual exclusive ManualVault lease.
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"open"}),
+    );
+    until(engine, rx, pump, |e| e.vault.is_some());
+    for (url, username, password) in [(A, USER, PASS), (B, "other-port", "other-synthetic-only")] {
+        post(
+            engine.chrome.as_ref().unwrap(),
+            json!({"cmd":"vault","action":"add",
+            "origin":url,"username":username,"password":password}),
+        );
+        drain(engine, rx, pump);
+    }
+    let saved = serde_json::to_value(engine.vault.as_ref().unwrap().list().unwrap()).unwrap();
+    let rows = saved.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let account = rows.iter().find(|row| row["username"] == USER).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = rows
+        .iter()
+        .find(|row| row["username"] == "other-port")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let target = || {
+        let tab = engine.active_tab().unwrap();
+        Target::fixture(profile.clone(), tab.instance, tab.document, A).unwrap()
+    };
+    let initial = target();
+    // Even a synthetic authorized selection cannot open a worker while
+    // existing manual management retains its production ownership lease.
+    let lookup = authority.begin(Source::Chrome, true, &initial).unwrap();
+    assert!(matches!(
+        Worker::start(&engine.vault_access, lookup),
+        Err(VaultError::Busy)
+    ));
+    assert!(engine.vault_access.busy());
+    // A mistakenly created second Access handle cannot bypass the actual
+    // process-wide exclusive ownership slot.
+    assert!(matches!(
+        crate::vault_access::ManualVault::open(&crate::vault_access::Access::default()),
+        Err(VaultError::Busy)
+    ));
+    authority.cancel();
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"close"}),
+    );
+    until(engine, rx, pump, |e| e.vault.is_none());
+    assert!(!engine.vault_access.busy());
+
+    // Real separate native ordinary page, not the privileged Chrome view.
+    // The target stamp remains explicitly synthetic (no production HTTPS
+    // proof or fill); the ordinary page itself has no selection capability.
+    engine
+        .active_view()
+        .unwrap()
+        .load_html(
+            "<!doctype html><title>LOW ordinary selection fixture</title><p>Unprivileged</p>",
+        )
+        .unwrap();
+    until(engine, rx, pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+            && e.active_view()
+                .and_then(|v| v.url().ok())
+                .is_some_and(|url| {
+                    crate::ipc_policy::page_source(&url, cfg!(windows)) == Source::Untrusted
+                })
+    });
+    drain(engine, rx, pump);
+    post(
+        engine.active_view().unwrap(),
+        json!({"cmd":"vault-selection-research","action":"begin","confirmed":true}),
+    );
+    assert!(
+        selection_event(engine, rx, pump, Duration::from_millis(750)).is_none(),
+        "ordinary Wry page must not reach selection authorization"
+    );
+    let target = {
+        let tab = engine.active_tab().unwrap();
+        Target::fixture(profile.clone(), tab.instance, tab.document, A).unwrap()
+    };
+
+    // Actual privileged Chrome posts the explicit begin fixture action;
+    // production handler is still absent/denies this staging command.
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault-selection-research","action":"begin","confirmed":true}),
+    );
+    let (source, begin) = selection_event(engine, rx, pump, Duration::from_secs(10)).unwrap();
+    assert_eq!(source, Source::Chrome);
+    let lookup = authority
+        .begin(
+            source,
+            begin["action"] == "begin" && begin["confirmed"] == true,
+            &target,
+        )
+        .unwrap();
+    let worker = Worker::start(&engine.vault_access, lookup).unwrap();
+    let Reply::Suggestions(reply) = selection_reply(&worker, engine, rx, pump) else {
+        panic!("expected profile-bound suggestions")
+    };
+    let offer = authority.offer(reply, &target).unwrap();
+    assert!(
+        offer.rows.len() == 1
+            && offer.rows[0].id == account
+            && offer.rows[0].username.as_str() == USER,
+        "exact HTTPS port/account only"
+    );
+
+    // While the worker owns its Vault, the real manual Chrome open action
+    // must not open another index snapshot.
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"open"}),
+    );
+    drain(engine, rx, pump);
+    assert!(engine.vault.is_none() && engine.vault_access.busy());
+
+    engine
+        .chrome
+        .as_ref()
+        .unwrap()
+        .evaluate_script(include_str!("../tests/fixtures/vault_selection_chrome.js"))
+        .unwrap();
+    #[derive(serde::Serialize)]
+    struct Account<'a> {
+        id: &'a str,
+        username: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct UiOffer<'a> {
+        token: &'a str,
+        origin: &'a str,
+        profile: &'a str,
+        accounts: Vec<Account<'a>>,
+    }
+    engine.vault_send(
+        "lowVaultSelectionResearchOffer",
+        &UiOffer {
+            token: &offer.token,
+            origin: &offer.origin,
+            profile: &offer.profile,
+            accounts: offer
+                .rows
+                .iter()
+                .map(|row| Account {
+                    id: &row.id,
+                    username: row.username.as_str(),
+                })
+                .collect(),
+        },
+    );
+    drain(engine, rx, pump);
+    assert_eq!(evaluate_chrome(engine,rx,pump,
+        "(()=>{const d=document.getElementById('lowVaultSelectionResearch'); const row=document.getElementById('lowVaultSelectionResearchRows');return !!d?.open && row.children.length===1 && row.textContent==='synthetic <account> only' && !row.querySelector('account') && document.getElementById('lowVaultSelectionResearchConfirm').disabled})()"),json!(true));
+    // A native renderer's ordinary programmatic clicks cannot count as
+    // the trusted account selection or final explicit confirmation.
+    engine.chrome.as_ref().unwrap().evaluate_script(
+        "document.getElementById('lowVaultSelectionResearchRows').firstElementChild.click(); document.getElementById('lowVaultSelectionResearchConfirm').click();"
+    ).unwrap();
+    assert!(selection_event(engine, rx, pump, Duration::from_millis(750)).is_none());
+    assert_eq!(
+        evaluate_chrome(
+            engine,
+            rx,
+            pump,
+            "document.getElementById('lowVaultSelectionResearchConfirm').disabled"
+        ),
+        json!(true)
+    );
+
+    // Defence in depth even if a future route mistakenly hands an ordinary
+    // source to the authorizer: it cannot consume a valid Chrome offer.
+    assert!(authority
+        .select(Source::Untrusted, true, &offer.token, &account, &target)
+        .is_err());
+    assert!(authority
+        .select(Source::Settings, true, &offer.token, &account, &target)
+        .is_err());
+
+    // Synthetic direct Chrome post simulates the real explicit selection
+    // gesture; trusted physical click behavior is separately renderer-tested.
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault-selection-research","action":"select",
+        "token":offer.token,"id":account,"confirmed":true}),
+    );
+    let (source, select) = selection_event(engine, rx, pump, Duration::from_secs(10)).unwrap();
+    let selected = authority
+        .select(
+            source,
+            select["action"] == "select" && select["confirmed"] == true,
+            select["token"].as_str().unwrap(),
+            select["id"].as_str().unwrap(),
+            &target,
+        )
+        .unwrap();
+    worker.select(selected).unwrap();
+    let Reply::Selected(reply) = selection_reply(&worker, engine, rx, pump) else {
+        panic!("expected private selected record")
+    };
+    let credential = authority.finish(reply, &target).unwrap();
+    assert!(
+        credential.username.as_str() == USER && credential.password.as_str() == PASS,
+        "selected actual OS-store synthetic credential"
+    );
+    drop(credential); // Never sent to Chrome/ordinary page, no fill.
+    assert!(authority
+        .select(Source::Chrome, true, &offer.token, &account, &target)
+        .is_err());
+    assert!(
+        engine.vault_access.busy(),
+        "worker retains ownership through confirmation completion"
+    );
+    worker.stop_fixture();
+    assert!(!engine.vault_access.busy());
+
+    // Wrong record ID (same hostname but another port) and expired document
+    // are denied with no selected worker command. The worker keeps lease
+    // until stopped even though the UI authorization is cancelled.
+    for case in 0..4 {
+        let stale_document = case == 1;
+        let lookup = authority.begin(Source::Chrome, true, &target).unwrap();
+        let worker = Worker::start(&engine.vault_access, lookup).unwrap();
+        let Reply::Suggestions(reply) = selection_reply(&worker, engine, rx, pump) else {
+            panic!("expected suggestions")
+        };
+        let offer = authority.offer(reply, &target).unwrap();
+        let tab = engine.active_tab().unwrap();
+        let stale = Target::fixture(profile.clone(), tab.instance, tab.document + 1, A).unwrap();
+        assert!(authority
+            .select(
+                Source::Chrome,
+                case != 3,
+                if case == 2 {
+                    "wrong-token"
+                } else {
+                    &offer.token
+                },
+                if case == 0 { &other } else { &account },
+                if stale_document { &stale } else { &target }
+            )
+            .is_err());
+        assert!(engine.vault_access.busy());
+        worker.stop_fixture();
+        assert!(!engine.vault_access.busy());
+    }
+    engine.vault_send("lowVaultSelectionResearchClear", &true);
+    // Exact cleanup under real existing manual ownership once worker has
+    // closed its OS backend and released the lease.
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"open"}),
+    );
+    until(engine, rx, pump, |e| e.vault.is_some());
+    for row in rows {
+        post(
+            engine.chrome.as_ref().unwrap(),
+            json!({"cmd":"vault","action":"delete",
+            "id":row["id"],"origin":row["origin"],"confirmed":true}),
+        );
+        drain(engine, rx, pump);
+    }
+    assert!(engine.vault.as_ref().unwrap().list().unwrap().is_empty());
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"close"}),
+    );
+    until(engine, rx, pump, |e| e.vault.is_none());
+    assert!(!engine.vault_access.busy());
+    eprintln!("[native staged selection] exclusive real OS-store ownership, Chrome-only one-shot selection, port/stale/ordinary denial and exact cleanup PASSED (synthetic target stamp, no fill)");
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     crate::profiles::initialize(root, crate::profiles::Selection::Named("vault-ui".into()))
         .unwrap();
@@ -74,6 +434,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         let _ = tx.send(event);
     });
     let mut engine = Engine::with_store(spawner, "native vault fixture".into(), proxy, store, &dir);
+    engine.test_track_tabs = true;
     engine.start(1100., 760.).unwrap();
     until(&mut engine, &rx, &mut pump, |e| {
         e.active_tab().is_some_and(|t| !t.loading)
@@ -293,9 +654,61 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         json!({"cmd":"vault","action":"close"}),
     );
     until(&mut engine, &rx, &mut pump, |e| e.vault.is_none());
+    selection_fixture(&mut engine, &rx, &mut pump);
+    // Observe real native page transitions without going through Engine's
+    // navigate command. Witnesses are revocation markers, not TLS grants.
+    drain(&mut engine, &rx, &mut pump);
+    let witness = |engine: &Engine| {
+        engine
+            .active_tab()
+            .unwrap()
+            .autofill_tracker
+            .as_ref()
+            .expect("native tracker registration")
+            .witness()
+    };
+    let before = witness(&engine);
+    assert!(before.unchanged());
+    engine
+        .active_view()
+        .unwrap()
+        .load_html("<!doctype html><title>native revocation fixture</title><p>synthetic</p>")
+        .unwrap();
+    until(&mut engine, &rx, &mut pump, |_| !before.unchanged());
+    drain(&mut engine, &rx, &mut pump);
+    let original = engine.active;
+    let before = witness(&engine);
+    let other = engine.spawn_tab("low://home", 1100., 760.).unwrap();
+    assert!(
+        !before.unchanged(),
+        "opening tab revokes previous selection synchronously"
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+    });
+    let before = witness(&engine);
+    engine.switch_tab(original);
+    assert!(
+        !before.unchanged(),
+        "tab switch revokes previous selection synchronously"
+    );
+    engine.switch_tab(other);
+    let closing = witness(&engine);
+    engine.close_tab(other);
+    assert!(
+        !closing.unchanged(),
+        "owner destruction poisons outstanding witness"
+    );
+    let teardown = witness(&engine);
+    eprintln!("[native tab observer] native load, tab change and owner destruction invalidate witnesses; no TLS authorization or credential transport");
+
     #[cfg(windows)]
     let exit = engine.browser_exit();
     drop(engine);
+    assert!(
+        !teardown.unchanged(),
+        "window destruction poisons outstanding witness"
+    );
     #[cfg(windows)]
     assert!(
         exit.wait(Duration::from_secs(30), &mut pump),

@@ -385,6 +385,17 @@ pub fn active_info() -> ProfileInfo {
         })
 }
 
+/// Capture the locked profile identity and directory in one snapshot.
+/// Avoid the default-info fallback and separate lock acquisitions for vault access.
+pub(crate) fn active_vault_identity() -> Option<(ProfileInfo, PathBuf)> {
+    ACTIVE.get().and_then(|a| {
+        a.lock().ok().and_then(|s| {
+            s.as_ref()
+                .map(|p| (p.info().clone(), p.path().to_path_buf()))
+        })
+    })
+}
+
 pub fn active_dir() -> Option<PathBuf> {
     ACTIVE.get().and_then(|a| {
         a.lock()
