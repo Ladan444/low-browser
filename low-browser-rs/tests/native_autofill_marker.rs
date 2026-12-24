@@ -750,6 +750,8 @@ mod credential_gate;
 // The release binary does not link this adapter or expose its commands.
 #[path = "../src/autofill_adapter.rs"]
 mod autofill_adapter;
+#[path = "../src/autofill_context.rs"]
+mod autofill_context;
 #[path = "fixtures/native_async_adapter.rs"]
 mod native_async_adapter;
 #[path = "../src/password_import.rs"]

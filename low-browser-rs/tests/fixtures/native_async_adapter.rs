@@ -7,6 +7,7 @@ use crate::{
         self as adapter, Callback, Controller, Effect, LiveBinding, ProfileBinding, Worker,
         WorldBinding,
     },
+    autofill_context::{Outcome as ContextOutcome, Owner as ContextOwner},
     profiles::{ProfileSession, Selection},
     vault::Vault,
     vault_native,
@@ -84,22 +85,53 @@ fn live(
 struct Harness<'a, 'b> {
     driver: &'a Native<'b>,
     controller: Controller,
+    owner: ContextOwner<'b>,
     worker: Worker,
     tx: mpsc::Sender<Callback>,
     rx: mpsc::Receiver<Callback>,
     native_dispatches: usize,
 }
 impl<'a, 'b> Harness<'a, 'b> {
-    fn new(driver: &'a Native<'b>, profile: ProfileBinding) -> Self {
+    fn new(driver: &'a Native<'b>, profile: ProfileBinding, origins: &[&str]) -> Self {
         let (tx, rx) = mpsc::channel();
         let worker = Worker::start(profile, tx.clone());
         Self {
             driver,
             controller: Controller::default(),
+            owner: ContextOwner::new(driver.view, origins),
             worker,
             tx,
             rx,
             native_dispatches: 0,
+        }
+    }
+    fn wait_context(
+        &mut self,
+        mut outcome: ContextOutcome,
+        profile: &ProfileBinding,
+        tab: u64,
+        pump: Pump<'_>,
+    ) -> Option<WorldBinding> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match outcome {
+                ContextOutcome::Ready(world) => return Some(world),
+                ContextOutcome::Denied => return None,
+                _ => {}
+            }
+            assert!(
+                Instant::now() < deadline,
+                "native nonblocking context owner timed out"
+            );
+            // Only the test fixture pumps UI; Owner itself never pumps, waits
+            // or dispatches the next CDP step inside a native callback.
+            pump();
+            let current = live(self.driver, profile, tab, true);
+            outcome = if let Some(event) = self.owner.try_event() {
+                self.owner.handle(event, current.as_ref())
+            } else {
+                self.owner.tick(current.as_ref())
+            };
         }
     }
     fn begin(
@@ -109,10 +141,15 @@ impl<'a, 'b> Harness<'a, 'b> {
         gesture: bool,
         pump: Pump<'_>,
     ) -> Effect {
-        let before =
-            live(self.driver, profile, tab, true).expect("fixture trusted native document");
-        let world = self.driver.world(pump);
-        let world = WorldBinding::bind_test_world(world, before).unwrap();
+        self.controller.cancel();
+        let initial = self
+            .owner
+            .request(live(self.driver, profile, tab, true), gesture);
+        let Some(world) = self.wait_context(initial, profile, tab, pump) else {
+            return Effect::Done(false);
+        };
+        // New actual live native snapshot after the callback-driven owner has
+        // correlated top-frame+loader+document and bound the unique world.
         self.controller
             .begin(live(self.driver, profile, tab, true), world, gesture)
     }
@@ -222,14 +259,63 @@ pub(super) fn exercise(driver: &Native<'_>, a: &str, b: &str, pump: Pump<'_>) {
     let actual_id = records_a.add(a, USER_A, PASS_A);
     records_a.add(b, USER_B, PASS_B); // same host, different real HTTPS port
     let other_id = records_b.add(a, USER_B, PASS_B); // other actual locked profile
-    let mut h = Harness::new(driver, ba.clone());
+    let mut h = Harness::new(driver, ba.clone(), &[a, b]);
     let href = format!("{a}/");
     let tab = 17;
 
     assert_eq!(driver.load(&href, pump), Load::Success);
     assert!(live(driver, &bt, tab, true).is_none());
     denied(h.begin(&ba, tab, false, pump));
+
+    // Native owner cancellation without waiting inside the UI: stale
+    // callbacks are ignored, and actual document navigation denies pending
+    // context even if a callback from the previous request arrives later.
+    assert!(matches!(
+        h.owner.request(live(driver, &ba, tab, true), true),
+        ContextOutcome::Pending
+    ));
+    h.owner.cancel();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        pump();
+        if let Some(event) = h.owner.try_event() {
+            assert!(matches!(
+                h.owner.handle(event, live(driver, &ba, tab, true).as_ref()),
+                ContextOutcome::Ignore
+            ));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cancelled native context did not callback"
+        );
+    }
+    assert!(matches!(
+        h.owner.request(live(driver, &ba, tab, true), true),
+        ContextOutcome::Pending
+    ));
+    assert_eq!(driver.load(&href, pump), Load::Success);
+    assert!(matches!(
+        h.owner.tick(live(driver, &ba, tab, true).as_ref()),
+        ContextOutcome::Denied
+    ));
     blank_fixture(driver, pump);
+
+    blank_fixture(driver, pump);
+    // A verified world is a revocable lease, not merely a string.
+    // Invalidate it without changing native URL/generation; the controller
+    // must not even dispatch a probe to the cancelled owner context.
+    let initial = h.owner.request(live(driver, &ba, tab, true), true);
+    let world = h
+        .wait_context(initial, &ba, tab, pump)
+        .expect("callback-driven native world");
+    h.owner.cancel();
+    denied(
+        h.controller
+            .begin(live(driver, &ba, tab, true), world, true),
+    );
+    blank_fixture(driver, pump);
+
     let (token, id) = h.reach_offer(&ba, tab, pump);
     assert!(id == actual_id, "selected record binding");
     blank_fixture(driver, pump);
@@ -337,6 +423,18 @@ pub(super) fn exercise(driver: &Native<'_>, a: &str, b: &str, pump: Pump<'_>) {
     let queued = h.advance(req, &ba, tab, pump);
     assert!(matches!(queued, Effect::Native(_)));
     assert_eq!(driver.load(&format!("{b}/"), pump), Load::Success);
+    denied(h.advance(queued, &ba, tab, pump));
+    blank_fixture(driver, pump);
+
+    // The owner can revoke a ready unique/named context while the
+    // top-level document is still unchanged (e.g. explicit cancel).
+    // Even an already queued private credential effect is then rejected.
+    assert_eq!(driver.load(&href, pump), Load::Success);
+    let (token, id) = h.reach_offer(&ba, tab, pump);
+    let read = h.choose(&ba, tab, &token, &id, true);
+    let queued = h.advance(read, &ba, tab, pump);
+    assert!(matches!(queued, Effect::Native(_)));
+    h.owner.cancel();
     denied(h.advance(queued, &ba, tab, pump));
     blank_fixture(driver, pump);
 

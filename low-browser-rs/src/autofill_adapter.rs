@@ -9,7 +9,9 @@ use crate::{
     vault_native,
 };
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
@@ -101,23 +103,44 @@ impl LiveBinding {
     pub(crate) fn origin(&self) -> &str {
         &self.origin
     }
+    pub(crate) fn href(&self) -> &str {
+        &self.href
+    }
 }
 
 // Native endpoint binding is only constructed by the research harness after
 // the real top-frame unique/named world proof. In production the constructor
 // must belong to a nonblocking native context-bootstrap controller.
+#[derive(Clone)]
+struct WorldLease {
+    epoch: Rc<Cell<u64>>,
+    expected: u64,
+}
+impl WorldLease {
+    fn valid(&self) -> bool {
+        self.epoch.get() == self.expected
+    }
+}
 pub(crate) struct WorldBinding {
     native_name: String,
     document: LiveBinding,
+    lease: WorldLease,
 }
 impl WorldBinding {
-    pub(crate) fn bind_test_world(native_name: String, document: LiveBinding) -> Option<Self> {
-        if native_name.is_empty() || native_name.len() > 512 {
+    pub(crate) fn bind_owned_world(
+        native_name: String,
+        document: LiveBinding,
+        epoch: Rc<Cell<u64>>,
+        expected: u64,
+    ) -> Option<Self> {
+        let lease = WorldLease { epoch, expected };
+        if native_name.is_empty() || native_name.len() > 512 || !lease.valid() {
             return None;
         }
         Some(Self {
             native_name,
             document,
+            lease,
         })
     }
 }
@@ -202,6 +225,7 @@ pub(crate) struct NativeCall {
     binding: LiveBinding,
     world: String,
     nonce: String,
+    lease: WorldLease,
     credential: Option<AutofillCredential>,
     cancelled: Arc<AtomicBool>,
     expires: Instant,
@@ -249,7 +273,8 @@ impl Controller {
         deliberate_chrome_action: bool,
     ) -> Effect {
         self.cancel();
-        let Some(binding) = live.filter(|b| deliberate_chrome_action && *b == world.document)
+        let Some(binding) = live
+            .filter(|b| deliberate_chrome_action && *b == world.document && world.lease.valid())
         else {
             return Effect::Done(false);
         };
@@ -264,6 +289,7 @@ impl Controller {
             binding: binding.clone(),
             world: world.native_name.clone(),
             nonce: nonce.clone(),
+            lease: world.lease.clone(),
             credential: None,
             cancelled: cancelled.clone(),
             expires,
@@ -282,7 +308,9 @@ impl Controller {
         Effect::Native(call)
     }
     fn current(attempt: &Attempt, live: Option<&LiveBinding>) -> bool {
-        live == Some(&attempt.binding) && Instant::now() < attempt.expires
+        live == Some(&attempt.binding)
+            && attempt.world.lease.valid()
+            && Instant::now() < attempt.expires
     }
     pub(crate) fn choose(
         &mut self,
@@ -371,6 +399,7 @@ impl Controller {
                     binding: pending.binding.clone(),
                     world: pending.world.native_name.clone(),
                     nonce: pending.nonce.clone(),
+                    lease: pending.world.lease.clone(),
                     credential: Some(credential),
                     cancelled: pending.cancelled.clone(),
                     expires: pending.expires,
@@ -496,6 +525,7 @@ pub(crate) fn dispatch(
     events: Sender<Callback>,
 ) {
     if live != Some(&call.binding)
+        || !call.lease.valid()
         || call.cancelled.load(Ordering::Acquire)
         || Instant::now() >= call.expires
     {
