@@ -16,6 +16,10 @@ pub enum AppEvent {
     Checked(u64, u64, String),
     #[cfg(windows)]
     Suspended(u64, u64, bool),
+    #[cfg(target_os = "linux")]
+    LinuxMeter(u64, Option<crate::linux_meter::Reading>),
+    #[cfg(target_os = "linux")]
+    LinuxChecked(u64, u64, bool),
     Chrome(String),
     VaultImportExpired(String),
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -34,6 +38,10 @@ impl std::fmt::Debug for AppEvent {
             Self::Ipc(..) => "Ipc([redacted])",
             Self::TrustedPage(..) => "TrustedPage([redacted])",
             Self::Shortcut(..) => "Shortcut",
+            #[cfg(target_os = "linux")]
+            Self::LinuxMeter(..) => "LinuxMeter",
+            #[cfg(target_os = "linux")]
+            Self::LinuxChecked(..) => "LinuxChecked",
             Self::Chrome(..) => "Chrome([redacted])",
             Self::VaultImportExpired(..) => "VaultImportExpired",
             Self::Settings(..) => "Settings([redacted])",

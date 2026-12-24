@@ -17,6 +17,9 @@ use crate::store::{config_dir, Edge, Store, TabLayout, Theme};
 #[cfg(windows)]
 #[path = "adaptive.rs"]
 mod adaptive;
+#[cfg(target_os = "linux")]
+#[path = "linux_adaptive.rs"]
+mod linux_adaptive;
 
 const NAV: f64 = 52.;
 const STRIP: f64 = 44.;
@@ -81,13 +84,15 @@ struct TabView {
     document: u64,
     // Expected Started + Finished sequence for an explicit GET issued by LOW.
     // A later in-page navigation may be a POST and is only eligible for suspension.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     reloadable_document: u64,
     loading: bool,
     downloads: usize,
     pinned: bool,
     #[cfg(windows)]
     background: adaptive::Background,
+    #[cfg(target_os = "linux")]
+    linux_background: linux_adaptive::Background,
 }
 
 impl TabView {
@@ -149,6 +154,12 @@ pub struct Engine {
     css_extension_pending: Option<PendingCssExtension>,
     #[cfg(windows)]
     governor: adaptive::Governor,
+    #[cfg(target_os = "linux")]
+    linux_governor: linux_adaptive::Governor,
+    #[cfg(target_os = "linux")]
+    linux_epoch: u64,
+    #[cfg(target_os = "linux")]
+    linux_meter: Option<std::sync::mpsc::Sender<()>>,
     #[cfg(windows)]
     epoch: u64,
     probe_id: u64,
@@ -478,6 +489,12 @@ impl Engine {
             css_extension_pending: None,
             #[cfg(windows)]
             governor: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_governor: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_epoch: 0,
+            #[cfg(target_os = "linux")]
+            linux_meter: None,
             #[cfg(windows)]
             epoch: 0,
             probe_id: 0,
@@ -506,6 +523,8 @@ impl Engine {
         self.spawn_tab(&home, width, height)?;
         #[cfg(windows)]
         self.restart_meter();
+        #[cfg(target_os = "linux")]
+        self.linux_restart_meter();
         self.layout(width, height);
         self.sync_chrome();
         Ok(())
@@ -530,6 +549,8 @@ impl Engine {
         }
         #[cfg(windows)]
         self.mark_background();
+        #[cfg(target_os = "linux")]
+        self.linux_mark_background();
         self.tabs.push(TabView {
             id,
             url: url.clone(),
@@ -540,13 +561,15 @@ impl Engine {
             clipped: self.expanded,
             instance: id,
             document: 0,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             reloadable_document: 2,
             loading: true,
             downloads: 0,
             pinned: false,
             #[cfg(windows)]
             background: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_background: Default::default(),
         });
         self.active = id;
         self.ctx.tab_count.store(self.tabs.len(), Ordering::Relaxed);
@@ -694,7 +717,7 @@ impl Engine {
             return false;
         };
         tab.instance = instance;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             tab.reloadable_document = tab.document + 2;
         }
@@ -725,6 +748,10 @@ impl Engine {
         {
             self.mark_background();
             self.tabs[index].wake();
+        }
+        #[cfg(target_os = "linux")]
+        if previous != id {
+            self.linux_mark_background();
         }
         self.active = id;
         self.resize_active();
@@ -824,6 +851,18 @@ impl Engine {
                 self.on_suspended(instance, token, ok);
                 CommandOutcome::Done
             }
+            #[cfg(target_os = "linux")]
+            AppEvent::LinuxMeter(epoch, reading) => {
+                if epoch == self.linux_epoch {
+                    self.linux_on_sample(reading);
+                }
+                CommandOutcome::Done
+            }
+            #[cfg(target_os = "linux")]
+            AppEvent::LinuxChecked(instance, token, safe) => {
+                self.linux_checked(instance, token, safe);
+                CommandOutcome::Done
+            }
             AppEvent::Activity(instance, probe_id, result) => {
                 if self.panel && self.probe_id == probe_id {
                     self.finish_discard(instance, &result);
@@ -861,6 +900,10 @@ impl Engine {
                     #[cfg(windows)]
                     if loading {
                         tab.wake();
+                    }
+                    #[cfg(target_os = "linux")]
+                    if loading {
+                        tab.linux_reset();
                     }
                     tab.document += 1;
                     if !loading {
@@ -1329,22 +1372,29 @@ impl Engine {
             {
                 self.restart_meter();
             }
+            #[cfg(target_os = "linux")]
+            self.linux_restart_meter();
             return;
         }
         if !self.panel {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if action == "configure" {
             if let Ok(budget) =
                 serde_json::from_value::<crate::energy::Budget>(msg["budget"].clone())
             {
                 if budget.valid() {
                     let saved = lock_store(&self.ctx.store).set_power(budget);
-                    for tab in &mut self.tabs {
-                        tab.wake();
+                    #[cfg(windows)]
+                    {
+                        for tab in &mut self.tabs {
+                            tab.wake();
+                        }
+                        self.restart_meter();
                     }
-                    self.restart_meter();
+                    #[cfg(target_os = "linux")]
+                    self.linux_restart_meter();
                     self.set_status(
                         if saved {
                             "Настройки сохранены"
@@ -1365,6 +1415,8 @@ impl Engine {
             {
                 self.restart_meter();
             }
+            #[cfg(target_os = "linux")]
+            self.linux_restart_meter();
             self.resize_active();
             if let Some(view) = self.active_view() {
                 let _ = view.set_visible(true);
@@ -1376,10 +1428,17 @@ impl Engine {
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        if action == "permit-linux" {
+            self.linux_permission(id, msg);
+            return;
+        }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
         if action == "pin" {
+            #[cfg(target_os = "linux")]
+            tab.linux_reset();
             #[cfg(windows)]
             tab.wake();
             tab.pinned = !tab.pinned;
@@ -1456,6 +1515,11 @@ impl Engine {
         #[cfg(windows)]
         let reason = reason.or_else(|| {
             (crate::energy::playing(view) == Some(true)).then_some("Вкладка воспроизводит звук.")
+        });
+        #[cfg(target_os = "linux")]
+        let reason = reason.or_else(|| {
+            (!linux_adaptive::native_safe(view))
+                .then_some("Защищено воспроизведение, звонок или состояние неизвестно.")
         });
         if let Some(reason) = reason {
             self.set_status(reason.into());
@@ -1841,7 +1905,7 @@ impl Engine {
             tab.title = title;
             if let Some(view) = &tab.view {
                 let result = view.load_url(&view_url(&url));
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
                     tab.reloadable_document = if result.is_ok() { tab.document + 2 } else { 0 };
                 }
@@ -1918,7 +1982,15 @@ impl Engine {
                 let paused = tab.background.paused;
                 #[cfg(not(windows))]
                 let paused = false;
+                #[cfg(target_os = "linux")]
+                let (permitted, permittable) = (
+                    tab.linux_background.permitted_document == Some(tab.document),
+                    tab.linux_permittable(),
+                );
+                #[cfg(not(target_os = "linux"))]
+                let (permitted, permittable) = (false, false);
                 json!({
+                    "autoAllowed":permitted,"autoEligible":permittable,
                     "paused":paused,
                     "id": tab.id,
                     "title": tab.title.strip_suffix(" — LOW-BROWSER").unwrap_or(&tab.title),
@@ -1959,7 +2031,8 @@ impl Engine {
         "panel":self.panel,
         "vaultOpen":self.vault.is_some(),
         "vaultAvailable":self.vault_ready && !profile.temporary,
-        "meter":cfg!(windows),
+        "meter":cfg!(any(windows,target_os="linux")),
+        "linuxEnergy":cfg!(target_os="linux"),
         "tabs": tabs,
         "active": self.active,
         "url": url,
@@ -1994,6 +2067,10 @@ mod bookmark_import_webview_test;
 #[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
 #[path = "vault_webview_test.rs"]
 mod vault_webview_test;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux_energy_webview_test.rs"]
+mod linux_energy_webview_test;
 
 #[cfg(test)]
 mod tests {

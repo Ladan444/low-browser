@@ -288,7 +288,7 @@ impl Store {
         self.disk.settings.layout = layout.normalized();
         self.save();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn set_power(&mut self, power: crate::energy::Budget) -> bool {
         self.disk.settings.power = power;
         self.write_snapshot().is_ok()

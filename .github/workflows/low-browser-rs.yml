@@ -85,6 +85,11 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+      - name: Native Linux adaptive energy
+        if: runner.os == 'Linux'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: xvfb-run -a cargo test --locked native_linux_energy -- --ignored --test-threads=1
       - name: Native WebKitGTK profile storage isolation
         if: runner.os == 'Linux'
         working-directory: low-browser-rs

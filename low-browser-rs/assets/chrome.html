@@ -209,7 +209,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
   </form>
   <div id="powerMeter" hidden>
     <div>CPU · <strong id="cpuNow">—</strong><progress id="cpuBar" aria-label="Бюджет CPU"></progress></div>
-    <div>Private Bytes · <strong id="ramNow">—</strong><progress id="ramBar" aria-label="Бюджет памяти"></progress></div>
+    <div><span id="ramLabel">Private Bytes</span> · <strong id="ramNow">—</strong><progress id="ramBar" aria-label="Бюджет памяти"></progress></div>
   </div>
   <p id="powerHint"></p>
   <b>Вкладки</b><span id="powerStats"></span>
@@ -393,7 +393,8 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
   const hint=document.getElementById('powerHint');
   function modeHelp(){
     const mode=fields.mode.value;
-    document.getElementById('modeHelp').textContent={
+    const linux=window.__low.state?.linuxEnergy;
+    document.getElementById('modeHelp').textContent=linux?{normal:"Только ручная выгрузка. RSS приблизительный, CPU — мягкие ориентиры.",adaptive:"Три превышения памяти подряд; разрешённая вкладка в фоне от 8 секунд. CPU только измеряется.",potato:"Два превышения памяти подряд; разрешённая вкладка в фоне от 3 секунд. CPU только измеряется."}[mode]:{
       normal:'Только ручная выгрузка. Бюджеты служат ориентирами.',
       adaptive:'После двух превышений одного бюджета подряд LOW проверит вкладку в фоне от 8 с. При нагрузке только на CPU доступна лишь пауза.',
       potato:'Пауза после 3 с в фоне. При перегрузке только CPU автовыгрузка возможна, если после паузы три замера подряд превышают бюджет.'
@@ -419,20 +420,21 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     const mode={normal:'Normal',adaptive:'Adaptive',potato:'Full Potato'}[saved.mode];
     const over=r && (r.cpu>saved.cpu || r.mib>saved.ram);
     const status=r?.partial?'Неполные данные':over?'Цель превышена':'Мягкие цели';
-    const note=saved.mode==='normal'?'Управление вручную.':'Автоматика продолжит работу после закрытия панели.';
+    const note=window.__low.state.linuxEnergy?'RSS дерева процессов — приблизительно. Нет жёстких лимитов или паузы WebKitGTK.':(saved.mode==='normal'?'Управление вручную.':'Автоматика продолжит работу после закрытия панели.');
     hint.textContent=r?mode+' · Процессов '+r.count+' · '+status+'. '+note:'Ожидание замера…';
   };
   energy.onclick=()=>command('open');
   document.getElementById('powerClose').onclick=()=>command('close');
-  let selected=null;
+  let selected=null,selectedAction="discard";
   function cancelDiscard(){
     warning.hidden=true;
-    selected=null;
+    selected=null;selectedAction="discard";
+    document.getElementById("confirmDiscard").textContent="Выгрузить вкладку";
   }
   power.oncancel=e=>{e.preventDefault();if(selected)cancelDiscard();else command('close')};
   document.getElementById('cancelDiscard').onclick=cancelDiscard;
   document.getElementById('confirmDiscard').onclick=e=>{
-    if(selected && e.isTrusted) command('discard',selected.id,{confirmed:true,document:selected.document});
+    if(selected && e.isTrusted) command(selectedAction,selected.id,{confirmed:true,document:selected.document});
     cancelDiscard();
   };
   function renderPower(state){
@@ -443,6 +445,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     if(!power.open){
       notice.textContent='';
       meter.hidden=budgets.hidden=!state.meter;
+      document.getElementById("ramLabel").textContent=state.linuxEnergy?"Сумма RSS (прибл.)":"Private Bytes";
       if(state.meter){
         fields.mode.value=state.power.mode;
         fields.cpu.value=state.power.cpu;
@@ -456,7 +459,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     const sleeping=state.tabs.filter(t=>t.sleeping).length;
     const paused=state.tabs.filter(t=>t.paused).length;
     document.getElementById('powerStats').textContent='Активно '+(state.tabs.length-sleeping-paused)+' · на паузе '+paused+' · выгружено '+sleeping;
-    if(selected && !state.tabs.some(t=>t.id===selected.id && !t.blocker && t.document===selected.document && t.url===selected.url))cancelDiscard();
+    if(selected && !state.tabs.some(t=>t.id===selected.id && (selectedAction==="permit-linux"?t.autoEligible:!t.blocker) && t.document===selected.document && t.url===selected.url))cancelDiscard();
     const key=JSON.stringify(state.tabs);
     if(rows._key===key)return;
     rows._key=key;
@@ -476,8 +479,17 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
       if(tab.sleeping)button('Восстановить',()=>command('restore',tab.id));
       else if(/^https?:/.test(tab.url)){
         button(tab.pinned?'Снять защиту':'Защитить',()=>command('pin',tab.id)).setAttribute('aria-pressed',String(tab.pinned));
+        if(state.linuxEnergy && (tab.autoEligible || tab.autoAllowed))button(tab.autoAllowed?'Запретить авто':'Разрешить авто…',e=>{
+          if(!e.isTrusted)return;
+          if(tab.autoAllowed){ command('permit-linux',tab.id,{document:tab.document,confirmed:true});return; }
+          selected=tab;selectedAction='permit-linux';
+          warning.querySelector('p').textContent='Разрешить автоматическую выгрузку «'+name.textContent.slice(0,90)+'» ('+host+') при превышении памяти? При возврате страница загрузится заново; несохранённое состояние может потеряться. Разрешение только на этот документ.';
+          document.getElementById('confirmDiscard').textContent='Разрешить авто';
+          warning.hidden=false;document.getElementById('cancelDiscard').focus();warning.scrollIntoView({block:'nearest'});
+        }).setAttribute('aria-pressed',String(tab.autoAllowed));
         if(!tab.blocker)button('Выгрузить…',()=>{
-          selected=tab;
+          selected=tab;selectedAction='discard';
+          document.getElementById('confirmDiscard').textContent='Выгрузить вкладку';
           warning.querySelector('p').textContent='Выгрузить «'+name.textContent.slice(0,90)+'» ('+host+')? Все звонки, фреймы и поля проверить невозможно. Можно потерять ввод и прервать работу сайта. При возврате откроется только адрес, без истории и отправки форм.';
           warning.hidden=false;
           document.getElementById('cancelDiscard').focus();
