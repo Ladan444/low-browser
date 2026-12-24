@@ -11,7 +11,7 @@ use wry::WebViewExtWindows;
 
 #[derive(Default)]
 pub(super) struct Governor {
-    pressure: u32,
+    pressure: Pressure,
     token: u64,
     pending: Option<Request>,
 }
@@ -20,13 +20,14 @@ struct Request {
     document: u64,
     token: u64,
     started: Instant,
-    discard: bool,
+    discard: Option<Cause>,
     suspending: bool,
 }
 pub(super) struct Background {
     since: Instant,
     retry: Instant,
     pub(super) paused: bool,
+    paused_at: u64,
     pending: bool,
 }
 impl Default for Background {
@@ -36,6 +37,7 @@ impl Default for Background {
             since: now,
             retry: now,
             paused: false,
+            paused_at: 0,
             pending: false,
         }
     }
@@ -63,25 +65,106 @@ impl TabView {
             })
     }
 }
-impl Governor {
-    fn decide(&mut self, b: Budget, r: Option<Reading>) -> Option<(Duration, bool)> {
-        let Some(r) = r.filter(|r| !r.partial) else {
-            self.pressure = 0;
-            return None;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cause {
+    Memory,
+    Cpu,
+}
+
+#[derive(Default)]
+struct Pressure {
+    tick: u64,
+    memory: u32,
+    cpu: u32,
+    // Wait for three complete readings after a CPU-only discard. If it
+    // didn't help, stop sacrificing tabs for a busy foreground page.
+    trial: Option<Trial>,
+    last_cpu: f64,
+}
+
+struct Trial {
+    before: f64,
+    total: f64,
+    samples: u8,
+}
+
+impl Pressure {
+    fn observe(&mut self, b: Budget, reading: Option<Reading>) -> bool {
+        self.tick += 1;
+        let Some(r) = reading.filter(|r| !r.partial) else {
+            self.memory = 0;
+            self.cpu = 0;
+            return false;
         };
-        self.pressure = if b.over(r) {
-            self.pressure.saturating_add(1)
+        self.memory = if r.mib > f64::from(b.ram) {
+            self.memory.saturating_add(1)
         } else {
             0
         };
-        match b.mode {
-            Mode::Normal => None,
-            Mode::Adaptive if self.pressure >= 2 => Some((Duration::from_secs(8), b.discard)),
-            Mode::Adaptive => None,
-            Mode::Potato => Some((Duration::from_secs(3), b.discard && self.pressure > 0)),
+        let Some(cpu) = r.cpu.filter(|v| v.is_finite()) else {
+            self.cpu = 0;
+            return true;
+        };
+        self.last_cpu = cpu;
+        if cpu <= f64::from(b.cpu) {
+            self.cpu = 0;
+            self.trial = None;
+        } else {
+            self.cpu = self.cpu.saturating_add(1);
+            if let Some(t) = self.trial.as_mut().filter(|t| t.samples < 3) {
+                t.total += cpu;
+                t.samples += 1;
+                // Demand at least half a percentage point of improvement.
+                if t.samples == 3 && t.total / 3.0 + 0.5 < t.before {
+                    self.trial = None;
+                }
+            }
         }
+        true
+    }
+
+    fn discarded_cpu(&mut self) {
+        self.trial = Some(Trial {
+            before: self.last_cpu,
+            total: 0.,
+            samples: 0,
+        });
     }
 }
+
+impl Governor {
+    fn decide(&mut self, b: Budget, r: Option<Reading>) -> Option<(Duration, Option<Cause>)> {
+        let p = &mut self.pressure;
+        if !p.observe(b, r) {
+            return None;
+        }
+        let (idle, reason) = match b.mode {
+            Mode::Normal => return None,
+            Mode::Adaptive if p.memory >= 2 => (8, Some(Cause::Memory)),
+            Mode::Adaptive if p.cpu >= 2 => (8, None),
+            Mode::Adaptive => return None,
+            Mode::Potato if p.memory > 0 => (3, Some(Cause::Memory)),
+            Mode::Potato if p.cpu >= 3 && p.trial.is_none() => (3, Some(Cause::Cpu)),
+            Mode::Potato => (3, None),
+        };
+        Some((Duration::from_secs(idle), reason.filter(|_| b.discard)))
+    }
+}
+
+impl Background {
+    fn eligible(&self, cause: Option<Cause>, tick: u64, reloadable: bool) -> bool {
+        if !self.paused {
+            return true;
+        }
+        reloadable
+            && match cause {
+                Some(Cause::Cpu) => tick.saturating_sub(self.paused_at) >= 3,
+                Some(Cause::Memory) => true,
+                None => false,
+            }
+    }
+}
+
 impl Engine {
     pub(super) fn mark_background(&mut self) {
         if let Some(index) = self.active_index() {
@@ -106,7 +189,10 @@ impl Engine {
     pub(super) fn restart_meter(&mut self) {
         self.cancel_check();
         self.epoch += 1;
-        self.governor.pressure = 0;
+        self.governor.pressure = Pressure {
+            tick: self.governor.pressure.tick,
+            ..Pressure::default()
+        };
         self.meter = None;
         if self.panel || self.budget().mode != Mode::Normal {
             self.meter = Some(crate::meter::start(self.ctx.proxy.clone(), self.epoch));
@@ -124,7 +210,7 @@ impl Engine {
         if let Some(req) = &self.governor.pending {
             if req.started.elapsed() > Duration::from_secs(3)
                 || decision.is_none()
-                || (req.discard && !reading.is_some_and(|r| budget.over(r)))
+                || (req.discard.is_some() && decision.and_then(|(_, cause)| cause) != req.discard)
             {
                 self.cancel_check();
             }
@@ -141,7 +227,11 @@ impl Engine {
                 t.blocker(self.active).is_none()
                     && now.duration_since(t.background.since) >= idle
                     && t.background.retry <= now
-                    && (!t.background.paused || (discard && t.document == t.reloadable_document))
+                    && t.background.eligible(
+                        discard,
+                        self.governor.pressure.tick,
+                        t.document == t.reloadable_document,
+                    )
                     && !t.background.pending
             })
             .min_by_key(|t| t.background.since)
@@ -153,9 +243,19 @@ impl Engine {
         if playing(view) != Some(false) {
             return;
         }
-        if t.background.paused {
-            t.wake();
-            return;
+        // CPU escalation is permitted only for an already suspended page.
+        let discard = discard.filter(|cause| {
+            t.document == t.reloadable_document && (*cause == Cause::Memory || t.background.paused)
+        });
+        let resumed = t.background.paused;
+        if resumed {
+            let Some(controller) = api(view) else { return };
+            // SAFETY: this WebView belongs to this UI thread. Recheck the
+            // document immediately, preserving its original background age.
+            if unsafe { controller.Resume() }.is_err() {
+                return;
+            }
+            t.background.paused = false;
         }
         let instance = t.instance;
         self.governor.token += 1;
@@ -173,9 +273,12 @@ impl Engine {
                 token,
                 started: now,
                 document: t.document,
-                discard: discard && t.document == t.reloadable_document,
+                discard,
                 suspending: false,
             });
+        }
+        if resumed {
+            self.sync_chrome();
         }
     }
     pub(super) fn on_checked(&mut self, instance: u64, token: u64, result: &str) {
@@ -199,7 +302,10 @@ impl Engine {
             self.governor.pending = None;
             return;
         }
-        if req.discard {
+        if let Some(cause) = req.discard {
+            if cause == Cause::Cpu {
+                self.governor.pressure.discarded_cpu();
+            }
             drop(t.view.take());
             t.background = Background::default();
             self.governor.pending = None;
@@ -233,7 +339,7 @@ impl Engine {
             .as_ref()
             .is_some_and(|r| r.instance == instance && r.token == token && r.suspending)
         {
-            if ok && !t.background.paused {
+            if ok && !t.background.paused && !t.background.pending {
                 t.background.pending = true;
                 t.wake();
             }
@@ -242,6 +348,8 @@ impl Engine {
         let req = self.governor.pending.take().unwrap();
         if ok && t.matches_request(&req, self.active) {
             t.background.paused = true;
+            t.background.paused_at = self.governor.pressure.tick;
+            t.background.retry = Instant::now();
             t.background.pending = false;
             self.sync_chrome();
         } else {
@@ -300,11 +408,14 @@ mod tests {
             assert!(g.decide(b, Some(high)).is_none());
             assert_eq!(
                 g.decide(b, Some(high)),
-                Some((Duration::from_secs(8), false))
+                Some((Duration::from_secs(8), None))
             );
             assert_eq!(
                 g.decide(Budget { discard: true, ..b }, Some(high)),
-                Some((Duration::from_secs(8), true))
+                Some((
+                    Duration::from_secs(8),
+                    (high.mib > 1024.).then_some(Cause::Memory)
+                ))
             );
             assert!(g.decide(b, None).is_none());
         }
@@ -319,7 +430,7 @@ mod tests {
         };
         assert_eq!(
             g.decide(b, Some(BASE)),
-            Some((Duration::from_secs(3), false))
+            Some((Duration::from_secs(3), None))
         );
         assert_eq!(
             g.decide(
@@ -329,7 +440,7 @@ mod tests {
                     ..BASE
                 })
             ),
-            Some((Duration::from_secs(3), true))
+            Some((Duration::from_secs(3), None))
         );
         assert_eq!(
             g.decide(
@@ -342,6 +453,108 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn adaptive_never_combines_unrelated_samples() {
+        let b = Budget {
+            mode: Mode::Adaptive,
+            discard: true,
+            ..Default::default()
+        };
+        let mut g = Governor::default();
+        let cpu = Reading {
+            cpu: Some(30.),
+            ..BASE
+        };
+        let ram = Reading { mib: 1100., ..BASE };
+        let both = Reading { mib: 1100., ..cpu };
+        for r in [cpu, ram, cpu] {
+            assert_eq!(g.decide(b, Some(r)), None);
+        }
+        assert_eq!(g.decide(b, Some(both)).unwrap().1, None);
+        assert_eq!(g.decide(b, Some(both)).unwrap().1, Some(Cause::Memory));
+        assert_eq!(g.decide(b, Some(cpu)).unwrap().1, None);
+    }
+
+    #[test]
+    fn potato_requires_pause_consent_and_three_valid_samples() {
+        let b = Budget {
+            mode: Mode::Potato,
+            discard: true,
+            ..Default::default()
+        };
+        let mut g = Governor::default();
+        let high = Reading {
+            cpu: Some(32.),
+            ..BASE
+        };
+        let paused = Background {
+            paused: true,
+            paused_at: 4,
+            ..Default::default()
+        };
+        for r in [high, high, Reading { cpu: None, ..BASE }, high, high] {
+            assert_eq!(g.decide(b, Some(r)).unwrap().1, None);
+        }
+        let cause = g.decide(b, Some(high)).unwrap().1;
+        assert_eq!(cause, Some(Cause::Cpu));
+        assert!(!paused.eligible(cause, g.pressure.tick, true));
+        assert!(paused.eligible(cause, 7, true));
+        assert!(!paused.eligible(cause, 7, false));
+        assert_eq!(
+            g.decide(
+                Budget {
+                    discard: false,
+                    ..b
+                },
+                Some(high)
+            )
+            .unwrap()
+            .1,
+            None
+        );
+        assert_eq!(
+            g.decide(b, Some(Reading { mib: 1300., ..high })).unwrap().1,
+            Some(Cause::Memory)
+        );
+    }
+
+    #[test]
+    fn ineffective_cpu_discard_stops_until_recovery() {
+        let b = Budget {
+            mode: Mode::Potato,
+            discard: true,
+            ..Default::default()
+        };
+        let mut g = Governor::default();
+        let high = Reading {
+            cpu: Some(32.),
+            ..BASE
+        };
+        for _ in 0..3 {
+            g.decide(b, Some(high));
+        }
+        g.pressure.discarded_cpu();
+        for _ in 0..8 {
+            assert_eq!(g.decide(b, Some(high)).unwrap().1, None);
+        }
+        g.decide(b, Some(BASE));
+        for _ in 0..3 {
+            g.decide(b, Some(high));
+        }
+        assert_eq!(g.decide(b, Some(high)).unwrap().1, Some(Cause::Cpu));
+        g.pressure.discarded_cpu();
+        for _ in 0..3 {
+            g.decide(
+                b,
+                Some(Reading {
+                    cpu: Some(29.),
+                    ..BASE
+                }),
+            );
+        }
+        assert!(g.pressure.trial.is_none());
+    }
+
     #[test]
     fn reject_out_of_range_budgets() {
         for (cpu, ram) in [(0, 256), (101, 1024), (5, 255), (65, 65537)] {

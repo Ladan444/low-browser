@@ -10,7 +10,7 @@
 
 ## ⚡ LOW Adaptive Energy Power
 
-Кнопка ⚡ рядом с закладками открывает управление вкладками. Для Windows доступны бюджеты CPU и памяти, режимы Normal, Adaptive и Full Potato. Полную автоматическую выгрузку нужно разрешить отдельно. [Руководство](low-browser-rs/README.md#low-adaptive-energy-power) · [Что изменилось в v0.0.3](releases/v0.0.3.md)
+Кнопка ⚡ рядом с закладками открывает управление вкладками. Для Windows доступны бюджеты CPU и памяти, режимы Normal, Adaptive и Full Potato. Полную автоматическую выгрузку нужно разрешить отдельно. [Руководство](low-browser-rs/README.md#low-adaptive-energy-power) · [Что изменилось в v0.0.4](releases/v0.0.4.md)
 
 ## План разработки
 

@@ -20,17 +20,25 @@ impl Drop for Owned {
     }
 }
 
-fn descendants(root: u32, edges: &[(u32, u32)]) -> HashSet<u32> {
-    let mut ids = HashSet::from([root]);
-    loop {
-        let n = ids.len();
-        for &(parent, pid) in edges {
-            if ids.contains(&parent) {
-                ids.insert(pid);
+#[derive(Default)]
+struct ProcessTree {
+    edges: Vec<(u32, u32)>,
+    ids: HashSet<u32>,
+}
+impl ProcessTree {
+    fn collect(&mut self, root: u32) {
+        self.ids.clear();
+        self.ids.insert(root);
+        loop {
+            let n = self.ids.len();
+            for &(parent, pid) in &self.edges {
+                if self.ids.contains(&parent) {
+                    self.ids.insert(pid);
+                }
             }
-        }
-        if n == ids.len() {
-            return ids;
+            if self.ids.len() == n {
+                return;
+            }
         }
     }
 }
@@ -44,7 +52,7 @@ struct Sample {
     count: usize,
     partial: bool,
 }
-fn sample() -> Option<Sample> {
+fn sample(tree: &mut ProcessTree) -> Option<Sample> {
     // SAFETY: all pointers below are bounded local output buffers with the
     // sizes required by ToolHelp and PSAPI. Handles never escape this thread.
     unsafe {
@@ -54,19 +62,21 @@ fn sample() -> Option<Sample> {
             ..Default::default()
         };
         Process32FirstW(snap.0, &mut entry).ok()?;
-        let mut edges = Vec::new();
+        tree.edges.clear();
         loop {
-            edges.push((entry.th32ParentProcessID, entry.th32ProcessID));
+            tree.edges
+                .push((entry.th32ParentProcessID, entry.th32ProcessID));
             if Process32NextW(snap.0, &mut entry).is_err() {
                 break;
             }
         }
-        let ids = descendants(std::process::id(), &edges);
+        tree.collect(std::process::id());
         let mut result = Sample {
-            count: ids.len(),
+            count: tree.ids.len(),
+            cpu: HashMap::with_capacity(tree.ids.len()),
             ..Default::default()
         };
-        for pid in ids {
+        for &pid in &tree.ids {
             let Ok(handle) = OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
                 false,
@@ -129,12 +139,13 @@ pub fn start(proxy: Arc<dyn Fn(AppEvent) + Send + Sync>, epoch: u64) -> mpsc::Se
     let _ = std::thread::Builder::new()
         .name("low-meter".into())
         .spawn(move || {
+            let mut tree = ProcessTree::default();
             let mut previous: Option<(Instant, Sample)> = None;
             // SAFETY: ALL_PROCESSOR_GROUPS is the documented aggregate selector.
             let cores = unsafe { GetActiveProcessorCount(0xffff) };
             loop {
                 let now = Instant::now();
-                let message = if let Some(current) = sample() {
+                let message = if let Some(current) = sample(&mut tree) {
                     let cpu = previous.as_ref().and_then(|(at, p)| {
                         usage(p, &current, now.duration_since(*at).as_secs_f64(), cores)
                     });
@@ -157,14 +168,33 @@ pub fn start(proxy: Arc<dyn Fn(AppEvent) + Send + Sync>, epoch: u64) -> mpsc::Se
     tx
 }
 #[cfg(test)]
+pub(crate) fn benchmark() -> (f64, u128, u128) {
+    let mut tree = ProcessTree::default();
+    let mut times = Vec::with_capacity(30);
+    let mut mib = 0.;
+    for _ in 0..30 {
+        let start = Instant::now();
+        let data = sample(&mut tree).unwrap();
+        times.push(start.elapsed().as_micros());
+        mib = Reading::from(&data, None).mib;
+    }
+    times.sort_unstable();
+    (mib, times[14], times[28])
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn counts_each_descendant_once() {
-        assert_eq!(
-            descendants(1, &[(3, 4), (1, 3), (1, 5), (5, 3), (9, 2)]),
-            HashSet::from([1, 3, 4, 5])
-        );
+        let mut tree = ProcessTree {
+            edges: vec![(3, 4), (1, 3), (1, 5), (5, 3), (9, 2)],
+            ..Default::default()
+        };
+        tree.collect(1);
+        assert_eq!(tree.ids, HashSet::from([1, 3, 4, 5]));
+        tree.collect(9);
+        assert_eq!(tree.ids, HashSet::from([9, 2]));
     }
     #[test]
     fn cpu_normalizes_and_rejects_recycled_pid() {
@@ -178,7 +208,7 @@ mod tests {
     }
     #[test]
     fn measures_current_process() {
-        let s = sample().unwrap();
+        let s = sample(&mut ProcessTree::default()).unwrap();
         assert!(s.bytes > 0 && s.cpu.keys().any(|k| k.0 == std::process::id()));
     }
 }

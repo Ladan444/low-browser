@@ -122,7 +122,7 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
 <body data-edge="top">
 
 <div id="brand"><span>low</span>_</div>
-<div class="tabs" id="tabs" role="tablist" aria-label="Вкладки"></div>
+<div class="tabs" id="tabs" role="tablist" aria-label="Вкладки"><button class="new-tab" type="button" id="new-tab" title="Новая вкладка (Alt+T)" aria-label="Новая вкладка">+</button></div>
 
 <form class="navbar" id="navbar" autocomplete="off">
   <button type="button" class="nav-btn" id="back" title="Назад (Alt+←)" aria-label="Назад">‹</button>
@@ -194,12 +194,6 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
     window.ipc.postMessage(JSON.stringify(msg));
   }
 
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
   const body = document.body, picker = document.getElementById('layout');
   let hoverTimer, previousLayout, drag;
   const grip=document.getElementById('grip');
@@ -238,8 +232,8 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
     const mode=fields.mode.value;
     document.getElementById('modeHelp').textContent={
       normal:'Только ручная выгрузка. Бюджеты служат ориентирами.',
-      adaptive:'После двух превышений подряд LOW проверит одну вкладку в фоне от 8 секунд.',
-      potato:'Пауза для проверенных вкладок после 3 секунд в фоне, даже если расход ниже цели.'
+      adaptive:'После двух превышений одного бюджета подряд LOW проверит вкладку в фоне от 8 с. При нагрузке только на CPU доступна лишь пауза.',
+      potato:'Пауза после 3 с в фоне. При перегрузке только CPU автовыгрузка возможна, если после паузы три замера подряд превышают бюджет.'
     }[mode];
     fields.discard.disabled=mode==='normal';
     document.getElementById('autoLine').hidden=mode==='normal';
@@ -434,12 +428,31 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
   window.__low = {
     state: null,
     update: function (state) {
-      var addressFocused = document.activeElement === addrEl;
       this.state = state;
       place(state);
       renderTabs(state);
       renderPower(state);
-      if (!addressFocused && addrEl.value !== state.url) addrEl.value = state.url || '';
+      this.renderAddress(state);
+    },
+    selectTab: function ({previous, oldBlocker, blocker, ...change}) {
+      const state = this.state;
+      const old = tabIndex.get(previous), next = tabIndex.get(change.active);
+      if (!state || state.panel || state.active !== previous || !old || !next ||
+          !old.node.isConnected || !next.node.isConnected) {
+        send({cmd:'chrome-ready'});
+        return;
+      }
+      Object.assign(old.tab, {active:false, blocker:oldBlocker});
+      if (next.tab.paused) next.node.firstElementChild.textContent = next.icon;
+      Object.assign(next.tab, {active:true, paused:false, blocker});
+      Object.assign(state, change);
+      markActive(old.node, false);
+      markActive(next.node, true);
+      next.node.scrollIntoView({block:'nearest',inline:'nearest'});
+      this.renderAddress(state);
+    },
+    renderAddress: function (state) {
+      if (document.activeElement !== addrEl && addrEl.value !== state.url) addrEl.value = state.url || '';
       addrEl.title = state.url || '';
       starEl.textContent = state.bookmarked ? '★' : '☆';
       starEl.classList.toggle('saved', !!state.bookmarked);
@@ -451,26 +464,47 @@ body button:hover:not([data-action=close]){background:#39402d;color:white}
     }
   };
 
+  const tabIndex = new Map();
+  function markActive(node, active) {
+    node.classList.toggle('active', active);
+    node.setAttribute('aria-selected', String(active));
+  }
+
   function renderTabs(state) {
-    var html = '';
-    (state.tabs || []).forEach(function (tab) {
+    const current = new Set(state.tabs.map(tab => tab.id));
+    for (const [id, entry] of tabIndex) {
+      if (!current.has(id)) {
+        entry.node.remove();
+        tabIndex.delete(id);
+      }
+    }
+    const add = document.getElementById('new-tab');
+    state.tabs.forEach((tab, i) => {
+      let node = tabIndex.get(tab.id)?.node;
+      if (!node) {
+        node = document.createElement('div');
+        node.className = 'tab';
+        node.tabIndex = 0;
+        node.dataset.id = tab.id;
+        node.setAttribute('role','tab');
+        node.innerHTML = '<span class="glyph"></span><span class="title"></span><button class="close" type="button" aria-label="Закрыть вкладку">×</button>';
+        node.lastElementChild.dataset.close = tab.id;
+      }
+      if (tabsEl.children[i] !== node) tabsEl.insertBefore(node, tabsEl.children[i] || add);
       let icon = "›_", ink = "#B3BF91";
       try { const u=new URL(tab.url); if(u.protocol!=="low:"){const host=u.hostname.replace(/^www\./,""); icon=host.charAt(0).toUpperCase(); ink="hsl(" + ([...host].reduce((v,c)=>(v*31+c.charCodeAt(0))%360,0)) + " 75% 77%)";} else icon=({settings:"⚙",bookmarks:"★",history:"◷",help:"?"})[u.hostname] || icon; } catch {}
+      tabIndex.set(tab.id, {node, tab, icon});
       if(tab.sleeping)icon='☾';else if(tab.paused)icon='Ⅱ';
-      html +=
-        '<div class="tab' + (tab.active ? ' active' : '') + (tab.sleeping?' sleeping':'') + '" role="tab" aria-selected="' + tab.active + '" tabindex="0" data-id="' + esc(tab.id) + '" title="' + (tab.sleeping?'Выгружена · ':'') + esc(tab.title + ' — ' + tab.url) + '">' +
-          '<span class="glyph" style="--ink:'+ink+'">'+esc(icon)+'</span>' +
-          '<span class="title">' + esc(tab.title || tab.url) + '</span>' +
-          '<button class="close" type="button" data-close="' + esc(tab.id) + '" aria-label="Закрыть вкладку" title="Закрыть">×</button>' +
-        '</div>';
+      markActive(node, tab.active);
+      node.classList.toggle('sleeping', tab.sleeping);
+      node.title = (tab.sleeping?'Выгружена · ':'') + tab.title + ' — ' + tab.url;
+      const [glyph, title] = node.children;
+      glyph.style.setProperty('--ink', ink);
+      if (glyph.textContent !== icon) glyph.textContent = icon;
+      const text = tab.title || tab.url;
+      if (title.textContent !== text) title.textContent = text;
     });
-    html += '<button class="new-tab" type="button" id="new-tab" title="Новая вкладка (Alt+T)" aria-label="Новая вкладка">+</button>';
-    if(tabsEl.dataset.active !== String(state.active) || tabsEl._html !== html) {
-      tabsEl.innerHTML = html;
-      tabsEl._html = html;
-      tabsEl.dataset.active = state.active;
-      tabsEl.querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
-    }
+    tabIndex.get(state.active)?.node.scrollIntoView({block:'nearest',inline:'nearest'});
   }
 
   function showStatus(text) {

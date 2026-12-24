@@ -180,6 +180,9 @@ impl ApplicationHandler<AppEvent> for App {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale_factor = scale_factor;
+                if let Some(engine) = &mut self.engine {
+                    engine.invalidate_bounds();
+                }
             }
             // Сочетания клавиш обрабатываются внутри webview (см. privacy.rs и chrome.html).
             _ => {}

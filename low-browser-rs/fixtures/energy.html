@@ -2,7 +2,12 @@
 <meta charset="utf-8">
 <p>Local LOW fixture</p>
 <script>
-const role=location.search.slice(1);
+const [role,marker,load]=location.search.slice(1).split('&');
+if(marker){
+  const dot=document.body.appendChild(document.createElement('span'));
+  dot.style.cssText='position:fixed;left:45%;top:32%;width:10%;height:22%;background:'+
+    (marker==='red'?'#ee8020':'#2080ee');
+}
 window.memory=new Uint8Array(12*1024*1024).fill(42);
 if(role==='draft'){
   const box=document.body.appendChild(document.createElement('textarea'));
@@ -16,6 +21,6 @@ if(role==='video'){
   setInterval(()=>{ctx.fillStyle=Date.now()%2?'red':'blue';ctx.fillRect(0,0,320,180)},100);
   video.play();
 }
-setInterval(()=>{const end=performance.now()+12;while(performance.now()<end)memory[0]++;},250);
+if(load!=='idle') setInterval(()=>{const end=performance.now()+(load==='busy'?100:12);while(performance.now()<end)memory[0]++;},250);
 document.title='Fixture';
 </script>

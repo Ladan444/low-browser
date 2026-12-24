@@ -62,6 +62,9 @@ struct TabView {
     url: String,
     title: String,
     view: Option<wry::WebView>,
+    bounds: Option<Rect>,
+    #[cfg(windows)]
+    clipped: bool,
     // A replacement WebView must never inherit callbacks queued by its predecessor.
     instance: u64,
     document: u64,
@@ -121,6 +124,8 @@ pub struct Engine {
     meter: Option<std::sync::mpsc::Sender<()>>,
     pub status: Option<String>,
     last_size: (f64, f64),
+    #[cfg(windows)]
+    last_maximized: Option<bool>,
 }
 
 fn lock_store(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
@@ -360,6 +365,8 @@ impl Engine {
             meter: None,
             status: None,
             last_size: (1280.0, 800.0),
+            #[cfg(windows)]
+            last_maximized: None,
         }
     }
 
@@ -372,6 +379,7 @@ impl Engine {
             .spawner
             .spawn_chrome(&self.ctx, rect(0., 0., width, height))?;
         self.chrome = Some(chrome);
+        self.last_size = (width, height);
         let home = lock_store(&self.ctx.store).settings().homepage.clone();
         self.spawn_tab(&home, width, height)?;
         #[cfg(windows)]
@@ -405,6 +413,9 @@ impl Engine {
             url: url.clone(),
             title: crate::pages::page_title(&url).unwrap_or_else(|| title_fallback(&url)),
             view: Some(view),
+            bounds: Some(bounds),
+            #[cfg(windows)]
+            clipped: self.expanded,
             instance: id,
             document: 0,
             #[cfg(windows)]
@@ -481,10 +492,14 @@ impl Engine {
         }
     }
 
-    fn position_view(&self, view: &wry::WebView, bounds: Rect) {
-        let _ = view.set_bounds(bounds);
-        #[cfg(windows)]
-        self.clip_rail(view, bounds);
+    #[cfg(not(target_os = "linux"))]
+    pub fn invalidate_bounds(&mut self) {
+        for tab in &mut self.tabs {
+            tab.bounds = None;
+        }
+        let (w, h) = self.last_size;
+        self.last_size = (0., 0.);
+        self.layout(w, h);
     }
 
     fn refresh_layout_controls(&self) {
@@ -499,32 +514,44 @@ impl Engine {
         }
     }
 
-    fn resize_active(&self) {
+    fn resize_active(&mut self) {
+        let Some(index) = self.active_index() else {
+            return;
+        };
         let (w, h) = self.last_size;
-        if let Some(view) = self.active_view() {
-            self.position_view(view, self.page_bounds(w, h));
+        let bounds = self.page_bounds(w, h);
+        let tab = &self.tabs[index];
+        let Some(view) = &tab.view else { return };
+        let positioned = tab.bounds == Some(bounds) || view.set_bounds(bounds).is_ok();
+        #[cfg(windows)]
+        if self.expanded || tab.clipped {
+            self.clip_rail(view, bounds);
+            self.tabs[index].clipped = self.expanded;
+        }
+        if positioned {
+            self.tabs[index].bounds = Some(bounds);
         }
     }
 
-    /// Перекомпоновка после изменения размера окна.
     pub fn layout(&mut self, width: f64, height: f64) {
-        self.last_size = (width, height);
         if let Some(chrome) = &self.chrome {
-            let _ = chrome.set_bounds(rect(0., 0., width, height));
-            #[cfg(windows)]
-            let _ = chrome.evaluate_script(&format!(
-                "document.body?.classList.toggle('maximized',{})",
-                self.spawner.maximized()
-            ));
-        }
-        let bounds = self.page_bounds(width, height);
-        for tab in &self.tabs {
-            let Some(view) = &tab.view else { continue };
-            let visible = tab.id == self.active && !self.panel;
-            if visible {
-                self.position_view(view, bounds);
+            if self.last_size != (width, height) {
+                let _ = chrome.set_bounds(rect(0., 0., width, height));
             }
-            let _ = view.set_visible(visible);
+            #[cfg(windows)]
+            {
+                let maximized = self.spawner.maximized();
+                if self.last_maximized != Some(maximized) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "document.body?.classList.toggle('maximized',{maximized})"
+                    ));
+                    self.last_maximized = Some(maximized);
+                }
+            }
+        }
+        self.last_size = (width, height);
+        if !self.panel {
+            self.resize_active();
         }
     }
 
@@ -551,6 +578,11 @@ impl Engine {
         }
         tab.loading = true;
         tab.view = Some(view);
+        tab.bounds = Some(bounds);
+        #[cfg(windows)]
+        {
+            tab.clipped = false;
+        }
         true
     }
 
@@ -558,6 +590,8 @@ impl Engine {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        let previous = self.active;
+        let live = self.tabs[index].view.is_some();
         if !self.restore(index) {
             self.sync_chrome();
             return;
@@ -571,14 +605,43 @@ impl Engine {
             self.tabs[index].wake();
         }
         self.active = id;
+        self.resize_active();
         if let Some(view) = self.active_view() {
-            let (w, h) = self.last_size;
-            let _ = view.set_visible(true);
-            self.position_view(view, self.page_bounds(w, h));
+            if previous != id || !live {
+                let _ = view.set_visible(true);
+            }
             let _=view.evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
             let _ = view.focus();
         }
-        self.sync_chrome();
+        if !live || self.panel || previous == id || !self.sync_selection(previous, index) {
+            self.sync_chrome();
+        }
+    }
+
+    // The full snapshot remains authoritative on startup, restore and IPC recovery.
+    fn sync_selection(&mut self, previous: u64, index: usize) -> bool {
+        let Some(chrome) = &self.chrome else {
+            return false;
+        };
+        let Some(old) = self.tabs.iter().find(|t| t.id == previous) else {
+            return false;
+        };
+        let tab = &self.tabs[index];
+        let bookmarked = lock_store(&self.ctx.store).is_bookmarked(&tab.url);
+        let change = json!({
+            "previous": previous, "active": tab.id, "oldBlocker": old.blocker(tab.id),
+            "blocker":tab.blocker(tab.id), "url": tab.url, "title": tab.title,
+            "bookmarked": bookmarked, "blocked": self.ctx.blocked.load(Ordering::Relaxed),
+            "status": self.status,
+        });
+        if chrome
+            .evaluate_script(&format!("window.__low?.selectTab({change})"))
+            .is_err()
+        {
+            return false;
+        }
+        self.status = None;
+        true
     }
 
     fn close_tab(&mut self, id: u64) {
@@ -586,7 +649,8 @@ impl Engine {
             return;
         };
         // Create the successor before discarding the last visible page.
-        if self.active == id && self.tabs.len() > 1 {
+        let reveal = self.active == id && self.tabs.len() > 1;
+        if reveal {
             let next = if index == self.tabs.len() - 1 {
                 index - 1
             } else {
@@ -607,7 +671,12 @@ impl Engine {
             let home = lock_store(&self.ctx.store).settings().homepage.clone();
             let _ = self.spawn_tab(&home, w, h);
         }
-        self.layout(w, h);
+        if reveal && !self.panel {
+            self.resize_active();
+            if let Some(view) = self.active_view() {
+                let _ = view.set_visible(true);
+            }
+        }
         self.sync_chrome();
     }
 
@@ -701,8 +770,8 @@ impl Engine {
                     let url = tab.url.clone();
                     let title = tab.title.clone();
                     lock_store(&self.ctx.store).retitle_history(&url, &title);
+                    self.sync_chrome();
                 }
-                self.sync_chrome();
                 CommandOutcome::Done
             }
             AppEvent::NewTab(instance, url) => {
@@ -764,8 +833,10 @@ impl Engine {
             {
                 self.restart_meter();
             }
-            let (w, h) = self.last_size;
-            self.layout(w, h);
+            self.resize_active();
+            if let Some(view) = self.active_view() {
+                let _ = view.set_visible(true);
+            }
             if action == "restore" {
                 self.switch_tab(id);
             } else if let Some(view) = self.active_view() {
@@ -916,12 +987,6 @@ impl Engine {
                     && message["value"] == true;
                 if expanded != self.expanded {
                     self.expanded = expanded;
-                    #[cfg(windows)]
-                    if let Some(view) = self.active_view() {
-                        let (w, h) = self.last_size;
-                        self.clip_rail(view, self.page_bounds(w, h));
-                    }
-                    #[cfg(not(windows))]
                     self.resize_active();
                 }
                 CommandOutcome::Done
@@ -1218,29 +1283,24 @@ impl Engine {
                 })
             })
             .collect();
-        let bookmarked = self
-            .active_tab()
-            .map(|tab| lock_store(&self.ctx.store).is_bookmarked(&tab.url))
-            .unwrap_or(false);
-        let (url, title, session, search) = match self.active_tab() {
-            Some(tab) => (
-                tab.url.clone(),
-                tab.title.clone(),
-                (*self.ctx.session).clone(),
-                lock_store(&self.ctx.store).settings().search.clone(),
-            ),
-            None => (
-                String::new(),
-                String::new(),
-                (*self.ctx.session).clone(),
-                "duckduckgo".into(),
-            ),
+        let tab = self.active_tab();
+        let url = tab.map_or("", |t| t.url.as_str());
+        let title = tab.map_or("", |t| t.title.as_str());
+        let (layout, power, search, bookmarked) = {
+            let store = lock_store(&self.ctx.store);
+            let settings = store.settings();
+            (
+                settings.layout.normalized(),
+                settings.power,
+                settings.search.clone(),
+                store.is_bookmarked(url),
+            )
         };
-        let power = lock_store(&self.ctx.store).settings().power;
+        let status = self.status.as_deref();
         let state = json!({
         "power":power,
-        "layout": self.tab_layout(),
-        "sizes": [NAV, STRIP, RAIL, self.tab_layout().sidebar_width],
+        "layout": layout,
+        "sizes": [NAV, STRIP, RAIL, layout.sidebar_width],
         "frameless": crate::custom_frame(),
         "panel":self.panel,
         "meter":cfg!(windows),
@@ -1250,10 +1310,11 @@ impl Engine {
         "title": title,
         "bookmarked": bookmarked,
         "blocked": self.ctx.blocked.load(Ordering::Relaxed),
-        "status": self.status.take(),
+        "status": status,
         "search": search,
-        "session": session,
+        "session": *self.ctx.session,
            });
+        self.status = None;
         if let Some(chrome) = &self.chrome {
             let js = format!("window.__low && window.__low.update({state})");
             let _ = chrome.evaluate_script(&js);

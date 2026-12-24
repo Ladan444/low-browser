@@ -1,0 +1,3 @@
+series,auto,cpu,discarded,display,frame50_us,frame95_us,full_bytes,mib,mode,paused,processes,profile,raf95_ms,raf_count,raf_over_8ms,read50_us,read95_us,refresh_mhz,resize50_us,resize95_us,restore_js50_us,restore_js95_us,return_ms,scale,seconds,selection_bytes,start_ms,switch50_us,switch95_us,tabs,target,repeat,build,gpu3d,webview
+restore,True,2.9382,0,hidden,,,,582.9531,normal,0,17,stress,,,,,,180000,,,85030,120210,21.047,1,3,,642,,,5,live,1,54AFC5AF84BD094B7ABC72A67471615D54B37DF2536C08CD081D9066A0BC9D70,,
+restore,True,2.8162,0,hidden,,,,1121.2891,normal,0,32,stress,,,,,,180000,,,82313,98474,19.789,1,3,,587,,,20,live,1,54AFC5AF84BD094B7ABC72A67471615D54B37DF2536C08CD081D9066A0BC9D70,,

@@ -32,10 +32,6 @@ impl Budget {
     pub fn valid(self) -> bool {
         (1..=100).contains(&self.cpu) && (256..=65536).contains(&self.ram)
     }
-    #[cfg(windows)]
-    pub fn over(self, r: crate::meter::Reading) -> bool {
-        !r.partial && (r.cpu.is_some_and(|cpu| cpu > self.cpu as f64) || r.mib > self.ram as f64)
-    }
 }
 pub fn restorable(raw: &str) -> bool {
     url::Url::parse(raw).is_ok_and(|u| {
