@@ -129,6 +129,14 @@ pub struct Engine {
     last_maximized: Option<bool>,
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Release all children before the owning native window and profile WebContext.
+        self.tabs.clear();
+        self.chrome.take();
+    }
+}
+
 fn lock_store(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
     store
         .lock()
@@ -300,9 +308,13 @@ pub fn build_tab_builder<'a>(
 }
 
 /// Общий конструктор оболочки (адресной строки и вкладок).
-pub fn build_chrome_builder<'a>(ctx: &SpawnCtx, bounds: Rect) -> wry::WebViewBuilder<'a> {
+pub fn build_chrome_builder<'a>(
+    ctx: &SpawnCtx,
+    builder: wry::WebViewBuilder<'a>,
+    bounds: Rect,
+) -> wry::WebViewBuilder<'a> {
     let ipc_proxy = Arc::clone(&ctx.proxy);
-    wry::WebViewBuilder::new()
+    builder
         .with_html(crate::assets::chrome_html())
         .with_bounds(bounds)
         .with_visible(true)
@@ -320,8 +332,14 @@ impl Engine {
         spawner: Box<dyn ChildSpawner>,
         session: String,
         proxy: Arc<dyn Fn(AppEvent) + Send + Sync>,
-    ) -> Self {
-        Self::with_store(spawner, session, proxy, Store::load(), &config_dir())
+    ) -> Result<Self, String> {
+        Ok(Self::with_store(
+            spawner,
+            session,
+            proxy,
+            Store::load()?,
+            &config_dir(),
+        ))
     }
 
     fn with_store(
@@ -1108,6 +1126,24 @@ impl Engine {
                 self.appearance_result(saved);
                 CommandOutcome::Done
             }
+            "open-profile" | "create-profile" if settings => {
+                let result = crate::profiles::launch_named(&value, cmd == "create-profile");
+                self.set_status(match result {
+                    Ok(()) => "[ ok ] запрошен запуск отдельного окна".into(),
+                    Err(error) => format!("[ error ] {error}"),
+                });
+                self.reload_internal_if_active();
+                CommandOutcome::Done
+            }
+            "open-temporary-profile" if settings => {
+                let result = crate::profiles::launch_temporary();
+                self.set_status(match result {
+                    Ok(()) => "[ ok ] запрошен запуск временного окна".into(),
+                    Err(error) => format!("[ error ] {error}"),
+                });
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
             "set-search" => {
                 {
                     let mut store = lock_store(&self.ctx.store);
@@ -1354,10 +1390,12 @@ impl Engine {
             )
         };
         let status = self.status.as_deref();
+        let profile = crate::profiles::active_info();
         let state = json!({
         "power":power,
         "layout": layout,
         "theme": theme,
+        "profile": { "label":profile.label, "temporary": profile.temporary },
         "palette": palette,
         "sizes": [NAV, STRIP, RAIL, layout.sidebar_width],
         "frameless": crate::custom_frame(),

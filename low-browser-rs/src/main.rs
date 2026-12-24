@@ -17,6 +17,9 @@ mod meter;
 mod model;
 mod pages;
 mod privacy;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod profile_webview_test;
+mod profiles;
 mod resolve;
 mod store;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -88,11 +91,13 @@ fn prepare_cli_output() {
 fn print_help() {
     println!(
         "LOW-BROWSER v{VERSION} — тихий терминальный браузер\n\n\
-         Использование: low-browser [--portable] [--low-preview] [--native-frame] [--help] [--version]\n\n\
+         Использование: low-browser [--portable] [--low-preview] [--native-frame] [--profile ИМЯ | --temporary-profile] [--help] [--version]\n\n\
          --portable   хранить данные в подпапке data/ рядом с исполняемым файлом\n\
          --low-preview   открыть доступ к демонстрации low://energy\n\
          --print-energy-preview   вывести HTML панели без запуска окна\n\
          --native-frame  системная рамка Windows\n\
+         --profile ИМЯ  отдельное локальное окно профиля (default — основной)\n\
+         --temporary-profile  временное изолированное окно, удаляемое при закрытии\n\
          --help       эта справка\n\
          --version    версия\n\n\
          Каталог данных: %APPDATA%\\low-browser (Windows),\n\
@@ -103,11 +108,68 @@ fn print_help() {
     );
 }
 
+fn argument_error(message: &str) -> ! {
+    prepare_cli_output();
+    eprintln!("Ошибка: {message}. См. --help");
+    std::process::exit(2)
+}
+
+pub(crate) fn startup_error(message: &str) -> ! {
+    eprintln!("Ошибка: {message}");
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        // SAFETY: local, synchronous error dialog; no existing window is required.
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(message),
+                &HSTRING::from("LOW-BROWSER"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if gtk::init().is_ok() {
+        use gtk::prelude::*;
+        let dialog = gtk::MessageDialog::builder()
+            .title("LOW-BROWSER")
+            .text(message)
+            .message_type(gtk::MessageType::Error)
+            .buttons(gtk::ButtonsType::Ok)
+            .modal(true)
+            .build();
+        dialog.run();
+        dialog.close();
+    }
+    profiles::shutdown();
+    std::process::exit(1)
+}
+
 fn main() {
     let mut portable = false;
-    for arg in std::env::args().skip(1) {
+    let mut selection = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--portable" => portable = true,
+            "--profile" => {
+                if selection.is_some() {
+                    argument_error("выберите только один профиль");
+                }
+                let id = args
+                    .next()
+                    .unwrap_or_else(|| argument_error("после --profile укажите имя"));
+                selection =
+                    Some(profiles::Selection::from_id(&id).unwrap_or_else(|e| argument_error(&e)));
+            }
+            "--temporary-profile" => {
+                if selection.is_some() {
+                    argument_error("выберите только один профиль");
+                }
+                selection = Some(profiles::Selection::Temporary);
+            }
             "--low-preview" | "--native-frame" => (),
             "--print-energy-preview" => {
                 prepare_cli_output();
@@ -125,9 +187,7 @@ fn main() {
                 return;
             }
             other => {
-                prepare_cli_output();
-                eprintln!("Ошибка: неизвестный параметр {other}. См. --help");
-                std::process::exit(2);
+                argument_error(&format!("неизвестный параметр {other}"));
             }
         }
     }
@@ -137,6 +197,12 @@ fn main() {
         std::env::set_var("LOW_BROWSER_PORTABLE", "1");
     }
 
+    if let Err(error) = profiles::initialize(
+        &store::base_config_dir(),
+        selection.unwrap_or(profiles::Selection::Default),
+    ) {
+        startup_error(&error);
+    }
     let session = session_id();
 
     #[cfg(target_os = "linux")]

@@ -118,7 +118,11 @@ fn page_home(ctx: &PageCtx) -> String {
         cols = cols,
         rows = rows,
         ratio = 166.2 / cols as f64,
-        session = escape(&ctx.session),
+        session = escape(&format!(
+            "{} · {}",
+            ctx.session,
+            crate::profiles::active_info().label
+        )),
         search = escape(&ctx.settings.search),
         n = ctx.bookmarks.len(),
         tabs = ctx.tab_count,
@@ -184,6 +188,34 @@ fn page_keys(ctx: &PageCtx) -> String {
     shell("Клавиши", "keys", content, &ctx.settings)
 }
 
+fn profile_controls() -> String {
+    let current = crate::profiles::active_info();
+    let mut list = String::new();
+    for (id, label) in crate::profiles::available_profiles() {
+        let active = id == current.id;
+        list.push_str(&format!(
+            r#"<button class="choice{class}" {disabled} onclick="send({{cmd:'open-profile',value:'{id}'}})">{label}{suffix}</button>"#,
+            class = if active { " active" } else { "" },
+            disabled = if active { "disabled aria-current=\"true\"" } else { "" },
+            label = escape(&label),
+            suffix = if active { " · открыто здесь" } else { "" },
+        ));
+    }
+    format!(
+        r#"<h2>ЛОКАЛЬНЫЕ ПРОФИЛИ</h2>
+      <p>Текущее окно: <b>{current}</b>. В каждом профиле собственные настройки, закладки и сессии сайтов. Профили открываются одновременно в отдельных окнах.</p>
+      <div class="choices" aria-label="Локальные профили">{list}</div>
+      <form class="rowline" onsubmit="event.preventDefault();send({{cmd:'create-profile',value:this.profile.value.trim()}})">
+        <input name="profile" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{{0,31}}" placeholder="Например, work" aria-label="Имя нового профиля" autocomplete="off" spellcheck="false">
+        <button type="submit">[ СОЗДАТЬ ПРОФИЛЬ ]</button>
+      </form>
+      <p class="muted">1–32 строчных латинских букв, цифр, дефисов или подчёркиваний. Нет удалённой регистрации или синхронизации. Обновлятор Windows доступен в основном профиле; перед обновлением закройте остальные окна.</p>
+      <div class="choices"><button onclick="send({{cmd:'open-temporary-profile'}})">[ ВРЕМЕННОЕ ОКНО ]</button></div>
+      <p class="muted">Временное окно хранит настройки и закладки только в памяти, а данные сайтов — в отдельной временной папке. LOW попытается удалить её при закрытии и повторит очистку после сбоя. Это не гарантирует удаление всех следов на устройстве.</p>"#,
+        current = escape(&current.label)
+    )
+}
+
 fn page_settings(ctx: &PageCtx) -> String {
     let s = &ctx.settings;
     let engines = [
@@ -230,7 +262,8 @@ fn page_settings(ctx: &PageCtx) -> String {
     let block_cmd = if s.block_ads { "false" } else { "true" };
     let content = format!(
         "<h1>Настройки</h1>\n\
-         <p class=\"lead\">Настройки хранятся в одном JSON-файле на этом устройстве. Никаких аккаунтов и синхронизации.</p>\n\
+         <p class=\"lead\">Настройки относятся к текущему локальному профилю на этом устройстве.</p>\n\
+         {profiles}\n\
          <h2>ОФОРМЛЕНИЕ / DITHER NOIR</h2>\n\
          <div class=\"choices\" aria-label=\"Тема браузера\">{themes}</div>\n\
          <p class=\"muted\">Тема меняет только интерфейс LOW и внутренние страницы, не содержимое сайтов.</p>\n\
@@ -279,7 +312,8 @@ fn page_settings(ctx: &PageCtx) -> String {
            <button class=\"danger\" onclick=\"send({{cmd:'clear-bookmarks'}})\">УДАЛИТЬ ВСЕ ЗАКЛАДКИ</button>\n  \
            <button class=\"danger\" onclick=\"send({{cmd:'clear-browsing-data'}})\">ОЧИСТИТЬ КУКИ И КЭШ</button>\n\
          </div>\n\
-         <p class=\"muted small\">файл состояния: каталог данных/low-browser/state.json (см. about)</p>",
+         <p class=\"muted small\">файл состояния: state.json в папке текущего постоянного профиля (см. about)</p>",
+        profiles = profile_controls(),
         engines = engine_html,
         themes = theme_html,
         appearance = appearance,

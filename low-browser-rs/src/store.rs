@@ -167,10 +167,26 @@ pub struct HistoryEntry {
     pub time: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct OnDisk {
+    #[serde(default = "schema_version")]
+    version: u8,
     settings: Settings,
     bookmarks: Vec<Bookmark>,
+}
+
+const fn schema_version() -> u8 {
+    1
+}
+
+impl Default for OnDisk {
+    fn default() -> Self {
+        Self {
+            version: schema_version(),
+            settings: Settings::default(),
+            bookmarks: Vec::new(),
+        }
+    }
 }
 
 pub struct Store {
@@ -186,7 +202,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn config_dir() -> PathBuf {
+pub fn base_config_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("LOW_BROWSER_DATA") {
         if !custom.is_empty() {
             return PathBuf::from(custom);
@@ -205,18 +221,37 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("low-browser-data"))
 }
 
+pub fn config_dir() -> PathBuf {
+    crate::profiles::active_dir().unwrap_or_else(base_config_dir)
+}
+
 impl Store {
-    pub fn load() -> Self {
-        let path = config_dir().join(FILE_NAME);
-        let disk = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<OnDisk>(&s).ok())
-            .unwrap_or_default();
-        Store {
+    pub fn load() -> Result<Self, String> {
+        if crate::profiles::active_info().temporary {
+            return Ok(Self {
+                disk: OnDisk::default(),
+                path: None,
+                history: Vec::new(),
+            });
+        }
+        Self::load_path(config_dir().join(FILE_NAME))
+    }
+
+    pub(crate) fn load_path(path: PathBuf) -> Result<Self, String> {
+        let disk = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<OnDisk>(&raw)
+                .map_err(|_| "Файл настроек повреждён; исходный файл сохранён. Другой профиль не будет открыт.".to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnDisk::default(),
+            Err(_) => return Err("Невозможно прочитать настройки профиля; файл не изменён.".into()),
+        };
+        if disk.version != schema_version() {
+            return Err("Неподдерживаемая версия настроек профиля; файл не изменён.".into());
+        }
+        Ok(Self {
             disk,
             path: Some(path),
             history: Vec::new(),
-        }
+        })
     }
 
     #[cfg(test)]
@@ -462,6 +497,45 @@ mod tests {
         let saved: OnDisk = serde_json::from_str(&serde_json::to_string(&disk).unwrap()).unwrap();
         assert_eq!(saved.settings.layout, disk.settings.layout);
         assert_eq!(saved.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn corrupted_and_future_profile_state_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(FILE_NAME);
+        for raw in [
+            "{bad json",
+            r#"{"version":99,"settings":{"search":"brave","homepage":"low://home","block_ads":true},"bookmarks":[]}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(Store::load_path(path.clone()).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        std::fs::write(&path, r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":true},"bookmarks":[]}"#).unwrap();
+        let store = Store::load_path(path).unwrap();
+        assert_eq!(store.settings().search, "brave");
+    }
+
+    #[test]
+    fn independent_profile_stores_do_not_share_bookmarks() {
+        use crate::profiles::{ProfileSession, Selection};
+        let root = tempfile::tempdir().unwrap();
+        let a = ProfileSession::open(root.path(), Selection::Named("work".into())).unwrap();
+        let b = ProfileSession::open(root.path(), Selection::Named("personal".into())).unwrap();
+        let mut sa = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        let sb = Store::load_path(b.path().join(FILE_NAME)).unwrap();
+        sa.toggle_bookmark("synthetic", "https://example.org/");
+        assert!(sb.bookmarks().is_empty());
+        drop(sa);
+        drop(sb);
+        assert!(Store::load_path(a.path().join(FILE_NAME))
+            .unwrap()
+            .is_bookmarked("https://example.org/"));
+        assert!(!Store::load_path(b.path().join(FILE_NAME))
+            .unwrap()
+            .is_bookmarked("https://example.org/"));
+        a.close().unwrap();
+        b.close().unwrap();
     }
 
     #[test]
