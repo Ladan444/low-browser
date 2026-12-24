@@ -85,11 +85,11 @@ fn drain(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, pump: &mut impl FnM
     }
 }
 fn post(engine: &Engine, msg: Value) {
-    let json = serde_json::to_string(&msg.to_string()).unwrap();
+    let json = msg.to_string();
     engine
         .active_view()
         .unwrap()
-        .evaluate_script(&format!("window.ipc.postMessage({json})"))
+        .evaluate_script(&format!("if(window.lowInternalSend)window.lowInternalSend({json});else window.ipc.postMessage(JSON.stringify({json}))"))
         .unwrap();
 }
 
@@ -185,10 +185,48 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         json!({"cmd":"bookmarks-import-confirm","request":2,"token":token,"confirmed":true}),
     );
     post(&engine, json!({"cmd":"vault","action":"open"}));
+    let before_tabs = engine.tabs.len();
+    let before_url = engine.active_view().unwrap().url().unwrap();
+    let before_settings = lock_store(&engine.ctx.store).settings().clone();
+    for message in [
+        json!({"cmd":"clear-history"}),
+        json!({"cmd":"clear-bookmarks"}),
+        json!({"cmd":"clear-browsing-data"}),
+        json!({"cmd":"set-homepage","value":"https://attacker.invalid/"}),
+        json!({"cmd":"set-block-ads","value":false}),
+        json!({"cmd":"set-search","value":"brave"}),
+        json!({"cmd":"new-tab"}),
+        json!({"cmd":"close-tab"}),
+        json!({"cmd":"home"}),
+        json!({"cmd":"open","value":"/exit"}),
+        json!({"cmd":"open","value":"low://settings"}),
+        json!({"cmd":"toggle-bookmark"}),
+        // A forged legacy shortcut cannot impersonate an OS accelerator.
+        json!({"cmd":"focus-address","shortcut":true}),
+    ] {
+        post(&engine, message);
+    }
+    engine.active_view().unwrap().evaluate_script(
+        "window.dispatchEvent(new KeyboardEvent('keydown',{altKey:true,key:'w',bubbles:true}));"
+    ).unwrap();
     drain(&mut engine, &rx, &mut pump);
     assert!(engine.bookmark_import.is_none());
     assert!(engine.vault.is_none());
     assert_eq!(Store::load_path(path).unwrap().bookmarks().len(), 2);
+    assert_eq!(engine.tabs.len(), before_tabs);
+    assert_eq!(engine.active_view().unwrap().url().unwrap(), before_url);
+    let store = lock_store(&engine.ctx.store);
+    assert_eq!(store.settings().homepage, before_settings.homepage);
+    assert_eq!(store.settings().block_ads, before_settings.block_ads);
+    assert_eq!(store.settings().search, before_settings.search);
+    assert!(!store.history().is_empty());
+    drop(store);
+    // Browser-native callback path operates with a typed event, not web JSON.
+    let id = engine.active_tab().unwrap().instance;
+    engine.handle_event(AppEvent::Shortcut(id, crate::ipc_policy::Shortcut::NewTab));
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.tabs.len() == before_tabs + 1
+    });
     #[cfg(windows)]
     let exit = engine.browser_exit();
     drop(engine);

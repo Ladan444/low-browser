@@ -99,7 +99,7 @@
   const inputs=[...document.querySelectorAll('[data-color]')];
   let original=paletteValid(initial.palette)?initial.palette:defaults(initial.theme==='light');
   let draft={...original};
-  const sendCommand=(cmd,value)=>window.ipc.postMessage(JSON.stringify({cmd,value}));
+  const sendCommand=(cmd,value)=>window.lowInternalSend?window.lowInternalSend({cmd,value}):window.ipc.postMessage(JSON.stringify({cmd,value}));
   function download(name,content,type){
     const link=document.createElement('a'), url=URL.createObjectURL(new Blob([content],{type}));
     link.href=url;link.download=name;

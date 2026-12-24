@@ -53,7 +53,7 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
          <nav class=\"crumb\"><span class=\"prompt\">low:~$</span> low://{crumb}</nav>\n\
          <main>{content}</main>\n\
          <footer>LOW-BROWSER · тихо, локально, без метрик · <a href=\"low://help\">/help</a></footer>\n\
-         <script>function send(o) {{ window.ipc.postMessage(JSON.stringify(o)); }}
+         <script>function send(o) {{ if(window.lowInternalSend)window.lowInternalSend(o);else window.ipc.postMessage(JSON.stringify(o)); }}
          document.addEventListener('click', e => {{
            const link=e.target.closest('a[href]');
            if(link && /^(low|https?):/.test(link.protocol)) {{

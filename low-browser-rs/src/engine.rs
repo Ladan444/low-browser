@@ -34,6 +34,7 @@ pub struct SpawnCtx {
     pub blocklist_size: usize,
     /// true, если custom-протокол low уже зарегистрирован в общем контексте.
     pub protocol_registered: Arc<AtomicBool>,
+    internal_ipc_token: Option<String>,
 }
 
 /// Создание дочерних webview реализуется платформой (build_as_child / build_gtk).
@@ -256,6 +257,7 @@ pub fn build_tab_builder<'a>(
     let nav_blocked = Arc::clone(&ctx.blocked);
     let nav_store = Arc::clone(&ctx.store);
     let ipc_proxy = Arc::clone(&ctx.proxy);
+    let ipc_token = ctx.internal_ipc_token.clone();
     let protocol_store = Arc::clone(&ctx.store);
     let protocol_blocked = Arc::clone(&ctx.blocked);
     let protocol_session = Arc::clone(&ctx.session);
@@ -264,6 +266,14 @@ pub fn build_tab_builder<'a>(
 
     #[cfg(windows)]
     let builder = builder.with_initialization_script(include_str!("../assets/activity.js"));
+    let builder = if let Some(token) = ctx.internal_ipc_token.as_deref() {
+        builder.with_initialization_script(crate::ipc_policy::internal_init_script(
+            token,
+            cfg!(windows),
+        ))
+    } else {
+        builder
+    };
     let builder = builder
         .with_url(url)
         .with_bounds(bounds)
@@ -285,13 +295,15 @@ pub fn build_tab_builder<'a>(
             end_proxy(AppEvent::Download(tab_id, false))
         })
         .with_ipc_handler(move |req: http::Request<String>| {
-            let event = if req.uri().to_string().trim_end_matches('/') == view_url("low://settings")
-            {
-                AppEvent::Settings(tab_id, req.into_body())
-            } else {
-                AppEvent::Ipc(tab_id, req.into_body())
-            };
-            (ipc_proxy)(event);
+            let source = crate::ipc_policy::page_source(&req.uri().to_string(), cfg!(windows));
+            if let Some(body) = crate::ipc_policy::authenticated_page_message(
+                req.body(),
+                ipc_token.as_deref(),
+                source,
+            ) {
+                (ipc_proxy)(AppEvent::TrustedPage(tab_id, source, body));
+            }
+            // No raw page payload is trusted, even if it says a browser shortcut.
         })
         .with_navigation_handler(move |target: String| -> bool {
             if target.starts_with("low://") {
@@ -340,6 +352,7 @@ pub fn build_tab_builder<'a>(
                     .status(200)
                     .header("content-type", "text/html; charset=utf-8")
                     .header("cache-control", "no-store")
+                    .header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
                     .body(body)
                     .unwrap_or_else(|_| {
                         http::Response::builder()
@@ -412,6 +425,10 @@ impl Engine {
         let blocklist =
             Blocklist::with_user_file(crate::assets::BLOCKLIST, &dir.join("blocklist.txt"));
         let blocklist_size = blocklist.len();
+        let mut random = [0u8; 32];
+        let internal_ipc_token = getrandom::fill(&mut random)
+            .ok()
+            .map(|_| random.iter().map(|b| format!("{b:02x}")).collect());
         Engine {
             ctx: SpawnCtx {
                 proxy,
@@ -422,6 +439,7 @@ impl Engine {
                 tab_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 blocklist_size,
                 protocol_registered: Arc::new(AtomicBool::new(false)),
+                internal_ipc_token,
             },
             spawner,
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -842,8 +860,21 @@ impl Engine {
                 }
                 CommandOutcome::Done
             }
-            AppEvent::Ipc(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
-                self.handle_ipc(&body, false, false)
+            AppEvent::TrustedPage(id, source, body)
+                if self.active_tab().is_some_and(|t| {
+                    t.owns(id)
+                        && t.view.as_ref().and_then(|v| v.url().ok()).is_some_and(|u| {
+                            crate::ipc_policy::page_source(&u, cfg!(windows)) == source
+                        })
+                }) =>
+            {
+                self.handle_ipc(&body, source)
+            }
+            AppEvent::Shortcut(id, shortcut) if self.active_tab().is_some_and(|t| t.owns(id)) => {
+                self.handle_ipc(
+                    &json!({"cmd":shortcut.command()}).to_string(),
+                    crate::ipc_policy::Source::Shortcut,
+                )
             }
             AppEvent::VaultImportExpired(token) => {
                 if self
@@ -859,12 +890,12 @@ impl Engine {
             }
             AppEvent::Chrome(body) => {
                 let body = zeroize::Zeroizing::new(body);
-                self.handle_ipc(&body, true, false)
+                self.handle_ipc(&body, crate::ipc_policy::Source::Chrome)
             }
-            AppEvent::Settings(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
-                self.handle_ipc(&body, false, true)
-            }
-            AppEvent::Settings(..) | AppEvent::Ipc(..) => CommandOutcome::Done,
+            AppEvent::Settings(..)
+            | AppEvent::Ipc(..)
+            | AppEvent::TrustedPage(..)
+            | AppEvent::Shortcut(..) => CommandOutcome::Done,
             AppEvent::Title(id, title) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(id)) {
                     tab.title = if title.trim().is_empty() {
@@ -1317,7 +1348,9 @@ impl Engine {
         self.set_status("Вкладка выгружена. Выберите её для повторной загрузки.".into());
     }
 
-    fn handle_ipc(&mut self, body: &str, chrome: bool, settings: bool) -> CommandOutcome {
+    fn handle_ipc(&mut self, body: &str, source: crate::ipc_policy::Source) -> CommandOutcome {
+        let chrome = source == crate::ipc_policy::Source::Chrome;
+        let settings = source == crate::ipc_policy::Source::Settings;
         let ipc_limit = if settings {
             8 * 1024 * 1024
         } else {
@@ -1330,6 +1363,9 @@ impl Engine {
             return CommandOutcome::Done;
         };
         let cmd = message.get("cmd").and_then(Value::as_str).unwrap_or("");
+        if !crate::ipc_policy::allow(source, cmd) {
+            return CommandOutcome::Done;
+        }
         if cmd == "vault" {
             if chrome && !self.panel {
                 self.vault_command(&message);
@@ -1407,7 +1443,7 @@ impl Engine {
                 }
                 CommandOutcome::Done
             }
-            "open" => self.navigate_raw(&value),
+            "open" if crate::ipc_policy::trusted_link(source, &value) => self.navigate_raw(&value),
             "energy" if chrome => {
                 self.energy_command(&message);
                 self.sync_chrome();
@@ -1874,7 +1910,14 @@ mod tests {
         for settings in [false, true] {
             for action in ["open", "list", "add", "reveal", "delete"] {
                 let body=serde_json::json!({"cmd":"vault","action":action,"origin":"https://fixture.invalid","username":"synthetic-user","password":"synthetic-secret","confirmed":true}).to_string();
-                let _ = engine.handle_ipc(&body, false, settings);
+                let _ = engine.handle_ipc(
+                    &body,
+                    if settings {
+                        crate::ipc_policy::Source::Settings
+                    } else {
+                        crate::ipc_policy::Source::Untrusted
+                    },
+                );
                 assert!(engine.vault.is_none());
                 assert!(engine.status.is_none());
             }
@@ -1885,10 +1928,13 @@ mod tests {
         for settings in [false, true] {
             let _ = engine.handle_ipc(
                 r#"{"cmd":"bookmarks-import-confirm","confirmed":true,"request":1,"token":"fake"}"#,
-                false,
-                settings,
+                if settings {
+                    crate::ipc_policy::Source::Settings
+                } else {
+                    crate::ipc_policy::Source::Untrusted
+                },
             );
-            let _=engine.handle_ipc(r#"{"cmd":"bookmarks-import-preview","request":1,"value":"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL></DL>"}"#,false,settings);
+            let _=engine.handle_ipc(r#"{"cmd":"bookmarks-import-preview","request":1,"value":"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL></DL>"}"#,if settings {crate::ipc_policy::Source::Settings} else {crate::ipc_policy::Source::Untrusted});
             assert!(engine.bookmark_import.is_none());
             assert!(lock_store(&engine.ctx.store).bookmarks().is_empty());
         }

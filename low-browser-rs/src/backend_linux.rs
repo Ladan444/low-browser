@@ -174,6 +174,9 @@ impl ChildSpawner for GtkSpawner {
         visible: bool,
     ) -> wry::Result<wry::WebView> {
         let builder = wry::WebViewBuilder::new_with_web_context(&mut self.web_context);
-        build_tab_builder(ctx, builder, tab_id, url, bounds, visible).build_gtk(&self.fixed)
+        let view =
+            build_tab_builder(ctx, builder, tab_id, url, bounds, visible).build_gtk(&self.fixed)?;
+        crate::native_shortcuts::attach(&view, tab_id, Arc::clone(&ctx.proxy))?;
+        Ok(view)
     }
 }

@@ -13,9 +13,11 @@ mod assets;
 mod bookmark_import;
 mod energy;
 mod engine;
+mod ipc_policy;
 #[cfg(windows)]
 mod meter;
 mod model;
+mod native_shortcuts;
 mod pages;
 mod password_import;
 mod privacy;

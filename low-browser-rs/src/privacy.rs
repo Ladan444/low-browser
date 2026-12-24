@@ -116,38 +116,19 @@ fn is_valid_domain(s: &str) -> bool {
 }
 
 /// Скрипт, который внедряется в каждую вкладку до загрузки страницы:
-/// 1) скрывает косметическим CSS типичные рекламные контейнеры;
-/// 2) перенаправляет Alt-сочетания браузера (Alt+T/W/D/B, Alt+←/→, Alt+Home)
-///    в оболочку, чтобы горячие клавиши работали и внутри страниц.
+/// Косметический CSS. Браузерные сочетания идут только через нативные
+/// ускорители, а не через доступный сайту JS IPC.
 pub fn page_init_script() -> String {
-    let css = crate::assets::COSMETIC_CSS
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\r', "")
-        .replace('\n', "\\n");
+    let css = serde_json::to_string(crate::assets::COSMETIC_CSS).expect("static CSS");
     format!(
-        "(function() {{\n\
-         try {{\n\
-           var s = document.createElement('style');\n\
-           s.setAttribute('data-low-browser', 'cosmetic');\n\
-           s.textContent = \"{css}\";\n\
-           (document.head || document.documentElement).appendChild(s);\n\
-         }} catch (_) {{ }}\n\
-         window.addEventListener('keydown', function (e) {{\n\
-           if (!e.altKey || e.ctrlKey || e.metaKey) return;\n\
-           var k = (e.key || '').toLowerCase();\n\
-           var map = {{ t: 'new-tab', w: 'close-tab', d: 'focus-address', b: 'toggle-bookmark' }};\n\
-           var msg = null;\n\
-           if (map[k]) msg = {{ cmd: map[k] }};\n\
-           else if (e.key === 'ArrowLeft') msg = {{ cmd: 'back' }};\n\
-           else if (e.key === 'ArrowRight') msg = {{ cmd: 'forward' }};\n\
-           else if (e.key === 'Home') msg = {{ cmd: 'home' }};\n\
-           if (msg && window.ipc) {{\n\
-             e.preventDefault();\n\
-             window.ipc.postMessage(JSON.stringify(msg));\n\
-           }}\n\
-         }}, true);\n\
-         }})();"
+        r#"(() => {{
+      try {{
+        const style = document.createElement('style');
+        style.setAttribute('data-low-browser', 'cosmetic');
+        style.textContent = {css};
+        (document.head || document.documentElement).appendChild(style);
+      }} catch (_) {{ }}
+    }})();"#
     )
 }
 

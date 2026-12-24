@@ -5,6 +5,8 @@
 pub enum AppEvent {
     /// Сообщение из JS любого webview (оболочка или страница low://).
     Ipc(u64, String),
+    TrustedPage(u64, crate::ipc_policy::Source, String),
+    Shortcut(u64, crate::ipc_policy::Shortcut),
     Page(u64, bool),
     Download(u64, bool),
     Activity(u64, u64, String),
@@ -30,6 +32,8 @@ impl std::fmt::Debug for AppEvent {
         // Never format IPC bodies, page URLs or credential-bearing values.
         f.write_str(match self {
             Self::Ipc(..) => "Ipc([redacted])",
+            Self::TrustedPage(..) => "TrustedPage([redacted])",
+            Self::Shortcut(..) => "Shortcut",
             Self::Chrome(..) => "Chrome([redacted])",
             Self::VaultImportExpired(..) => "VaultImportExpired",
             Self::Settings(..) => "Settings([redacted])",
