@@ -10,6 +10,8 @@
 
 mod appearance;
 mod assets;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod autofill_tab_tracker;
 mod bookmark_import;
 mod css_extension;
 mod energy;

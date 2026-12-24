@@ -76,6 +76,8 @@ struct TabView {
     id: u64,
     url: String,
     title: String,
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    autofill_tracker: Option<crate::autofill_tab_tracker::Tracker>,
     view: Option<wry::WebView>,
     bounds: Option<Rect>,
     #[cfg(windows)]
@@ -152,6 +154,8 @@ pub struct Engine {
     vault: Option<crate::vault_access::ManualVault>,
     vault_access: crate::vault_access::Access,
     vault_ready: bool,
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    test_track_tabs: bool,
     password_import: Option<PendingPasswordImport>,
     bookmark_import: Option<PendingBookmarkImport>,
     css_extension_pending: Option<PendingCssExtension>,
@@ -495,6 +499,8 @@ impl Engine {
             vault: None,
             vault_access: Default::default(),
             vault_ready: false,
+            #[cfg(all(test, any(windows, target_os = "linux")))]
+            test_track_tabs: false,
             password_import: None,
             bookmark_import: None,
             css_extension_pending: None,
@@ -565,10 +571,17 @@ impl Engine {
         self.mark_background();
         #[cfg(target_os = "linux")]
         self.linux_mark_background();
+        #[cfg(all(test, any(windows, target_os = "linux")))]
+        self.revoke_active_tracker();
         self.tabs.push(TabView {
             id,
             url: url.clone(),
             title: crate::pages::page_title(&url).unwrap_or_else(|| title_fallback(&url)),
+            #[cfg(all(test, any(windows, target_os = "linux")))]
+            autofill_tracker: self
+                .test_track_tabs
+                .then(|| crate::autofill_tab_tracker::Tracker::attach(&view))
+                .flatten(),
             view: Some(view),
             bounds: Some(bounds),
             #[cfg(windows)]
@@ -594,6 +607,16 @@ impl Engine {
             .unwrap_or_default();
         lock_store(&self.ctx.store).push_history(&title, &url);
         Ok(id)
+    }
+
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    fn revoke_active_tracker(&self) {
+        if let Some(tracker) = self
+            .active_tab()
+            .and_then(|tab| tab.autofill_tracker.as_ref())
+        {
+            tracker.revoke();
+        }
     }
 
     fn active_index(&self) -> Option<usize> {
@@ -744,6 +767,13 @@ impl Engine {
             tab.reloadable_document = tab.document + 2;
         }
         tab.loading = true;
+        #[cfg(all(test, any(windows, target_os = "linux")))]
+        {
+            tab.autofill_tracker = self
+                .test_track_tabs
+                .then(|| crate::autofill_tab_tracker::Tracker::attach(&view))
+                .flatten();
+        }
         tab.view = Some(view);
         tab.bounds = Some(bounds);
         #[cfg(windows)]
@@ -774,6 +804,13 @@ impl Engine {
         #[cfg(target_os = "linux")]
         if previous != id {
             self.linux_mark_background();
+        }
+        #[cfg(all(test, any(windows, target_os = "linux")))]
+        if previous != id {
+            self.revoke_active_tracker();
+            if let Some(tracker) = &self.tabs[index].autofill_tracker {
+                tracker.revoke();
+            }
         }
         self.active = id;
         self.resize_active();
@@ -839,6 +876,10 @@ impl Engine {
             }
             #[cfg(windows)]
             self.tabs[next].wake();
+            #[cfg(all(test, any(windows, target_os = "linux")))]
+            if let Some(tracker) = &self.tabs[next].autofill_tracker {
+                tracker.revoke();
+            }
             self.active = self.tabs[next].id;
         }
         self.tabs.remove(index);
@@ -1655,6 +1696,8 @@ impl Engine {
             return;
         }
         tab.url = url;
+        #[cfg(all(test, any(windows, target_os = "linux")))]
+        drop(tab.autofill_tracker.take());
         drop(tab.view.take());
         self.set_status("Вкладка выгружена. Выберите её для повторной загрузки.".into());
     }
@@ -1861,6 +1904,10 @@ impl Engine {
                             "window.lowHomeClockPolicy?.(false,true);document.getElementById('home-clock')?.setAttribute('hidden','')"
                         };
                         let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/'){{{action}}}"));
+                        #[cfg(all(test, any(windows, target_os = "linux")))]
+                        if let Some(tracker) = &tab.autofill_tracker {
+                            tracker.revoke();
+                        }
                         let _ = view.load_url(&view_url("low://home"));
                     } else if tab.url == "low://settings"
                         && source == Some(crate::ipc_policy::Source::Settings)
@@ -1940,18 +1987,24 @@ impl Engine {
                 CommandOutcome::Done
             }
             "back" => {
+                #[cfg(all(test, any(windows, target_os = "linux")))]
+                self.revoke_active_tracker();
                 if let Some(view) = self.active_view() {
                     let _ = view.go_back();
                 }
                 CommandOutcome::Done
             }
             "forward" => {
+                #[cfg(all(test, any(windows, target_os = "linux")))]
+                self.revoke_active_tracker();
                 if let Some(view) = self.active_view() {
                     let _ = view.go_forward();
                 }
                 CommandOutcome::Done
             }
             "reload" => {
+                #[cfg(all(test, any(windows, target_os = "linux")))]
+                self.revoke_active_tracker();
                 if let Some(view) = self.active_view() {
                     let _ = view.reload();
                 }
@@ -2029,6 +2082,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             "open-profile" | "create-profile" if settings => {
+                #[cfg(all(test, any(windows, target_os = "linux")))]
+                self.revoke_active_tracker();
                 let result = crate::profiles::launch_named(&value, cmd == "create-profile");
                 self.set_status(match result {
                     Ok(()) => "[ ok ] запрошен запуск отдельного окна".into(),
@@ -2038,6 +2093,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             "open-temporary-profile" if settings => {
+                #[cfg(all(test, any(windows, target_os = "linux")))]
+                self.revoke_active_tracker();
                 let result = crate::profiles::launch_temporary();
                 self.set_status(match result {
                     Ok(()) => "[ ok ] запрошен запуск временного окна".into(),
@@ -2091,6 +2148,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             "clear-browsing-data" => {
+                #[cfg(all(test, any(windows, target_os = "linux")))]
+                self.revoke_active_tracker();
                 if let Some(view) = self.active_view() {
                     let _ = view.clear_all_browsing_data();
                 }
@@ -2114,6 +2173,10 @@ impl Engine {
             for tab in &self.tabs {
                 if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                     if let Some(view) = &tab.view {
+                        #[cfg(all(test, any(windows, target_os = "linux")))]
+                        if let Some(tracker) = &tab.autofill_tracker {
+                            tracker.revoke();
+                        }
                         let _ = view.load_url(&view_url(&tab.url));
                     }
                 }
@@ -2130,6 +2193,10 @@ impl Engine {
             if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                 let url = tab.url.clone();
                 if let Some(view) = &tab.view {
+                    #[cfg(all(test, any(windows, target_os = "linux")))]
+                    if let Some(tracker) = &tab.autofill_tracker {
+                        tracker.revoke();
+                    }
                     let _ = view.load_url(&view_url(&url));
                 }
             }
@@ -2168,6 +2235,8 @@ impl Engine {
     }
 
     pub fn navigate_url(&mut self, url: String) {
+        #[cfg(all(test, any(windows, target_os = "linux")))]
+        self.revoke_active_tracker();
         let url = if url.starts_with("low://") {
             normalize_internal(&url)
         } else {

@@ -434,6 +434,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         let _ = tx.send(event);
     });
     let mut engine = Engine::with_store(spawner, "native vault fixture".into(), proxy, store, &dir);
+    engine.test_track_tabs = true;
     engine.start(1100., 760.).unwrap();
     until(&mut engine, &rx, &mut pump, |e| {
         e.active_tab().is_some_and(|t| !t.loading)
@@ -654,9 +655,60 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     );
     until(&mut engine, &rx, &mut pump, |e| e.vault.is_none());
     selection_fixture(&mut engine, &rx, &mut pump);
+    // Observe real native page transitions without going through Engine's
+    // navigate command. Witnesses are revocation markers, not TLS grants.
+    drain(&mut engine, &rx, &mut pump);
+    let witness = |engine: &Engine| {
+        engine
+            .active_tab()
+            .unwrap()
+            .autofill_tracker
+            .as_ref()
+            .expect("native tracker registration")
+            .witness()
+    };
+    let before = witness(&engine);
+    assert!(before.unchanged());
+    engine
+        .active_view()
+        .unwrap()
+        .load_html("<!doctype html><title>native revocation fixture</title><p>synthetic</p>")
+        .unwrap();
+    until(&mut engine, &rx, &mut pump, |_| !before.unchanged());
+    drain(&mut engine, &rx, &mut pump);
+    let original = engine.active;
+    let before = witness(&engine);
+    let other = engine.spawn_tab("low://home", 1100., 760.).unwrap();
+    assert!(
+        !before.unchanged(),
+        "opening tab revokes previous selection synchronously"
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+    });
+    let before = witness(&engine);
+    engine.switch_tab(original);
+    assert!(
+        !before.unchanged(),
+        "tab switch revokes previous selection synchronously"
+    );
+    engine.switch_tab(other);
+    let closing = witness(&engine);
+    engine.close_tab(other);
+    assert!(
+        !closing.unchanged(),
+        "owner destruction poisons outstanding witness"
+    );
+    let teardown = witness(&engine);
+    eprintln!("[native tab observer] native load, tab change and owner destruction invalidate witnesses; no TLS authorization or credential transport");
+
     #[cfg(windows)]
     let exit = engine.browser_exit();
     drop(engine);
+    assert!(
+        !teardown.unchanged(),
+        "window destruction poisons outstanding witness"
+    );
     #[cfg(windows)]
     assert!(
         exit.wait(Duration::from_secs(30), &mut pump),
