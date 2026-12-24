@@ -1,3 +1,6 @@
-# Доступность
+<a name="доступность"></a>
+# Accessibility
 
-Пройти основной сценарий только клавиатурой. Проверить порядок Tab и Shift+Tab, видимый фокус, возврат по Esc, текстовые имена кнопок и различимость состояний без цвета. Повторить с экранным диктором Windows и Orca на Linux.
+**English** · [Русский](README.ru.md)
+
+Run the main workflow using only the keyboard. Check the Tab and Shift+Tab order, visible focus, returning with Esc, accessible text labels for buttons, and whether states remain distinguishable without colour. Repeat with Windows Narrator and Orca on Linux.

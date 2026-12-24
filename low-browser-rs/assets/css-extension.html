@@ -1,0 +1,14 @@
+<section>
+  <h2>РАСШИРЕНИЯ / CSS · ПРЕДВАРИТЕЛЬНАЯ СОВМЕСТИМОСТЬ</h2>
+  <p>Поддерживается узкий локальный поднабор Chrome/Firefox: распакованный манифест v2/v3 и статические CSS-файлы. JavaScript, фоновые процессы, разрешения, CRX/XPI и панели расширений не поддерживаются. CSS действует только на перечисленных точных HTTP(S)-сайтах.</p>
+  <p class="muted">Один пакет на профиль. Выберите manifest.json и все перечисленные в нём CSS-файлы (до 64 КиБ CSS). Файлы не отправляются по сети.</p>
+  <input id="lowCssFiles" type="file" multiple accept=".json,.css" aria-label="Локальный манифест и CSS">
+  <p id="lowCssStatus" class="muted" role="status"></p>
+  <div id="lowCssPreview" hidden>
+    <p id="lowCssName"></p>
+    <ul class="list" id="lowCssOrigins"></ul>
+    <p>Пакет меняет оформление указанных сайтов и заменяет ранее установленный CSS-пакет этого профиля.</p>
+    <div class="choices"><button id="lowCssConfirm">[ ПОДТВЕРДИТЬ УСТАНОВКУ ]</button><button id="lowCssCancel">ОТМЕНИТЬ</button></div>
+  </div>
+  <div class="choices"><button id="lowCssRemove">[ УДАЛИТЬ CSS-ПАКЕТ ]</button></div>
+</section>

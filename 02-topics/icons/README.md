@@ -1,3 +1,6 @@
-# Иконки
+<a name="иконки"></a>
+# Icons
 
-Проверить читаемость значков приватности, звука, загрузки и выгрузки на светлом и тёмном фоне. У каждого действия должно быть текстовое имя. Подготовить варианты 16, 24 и 32 px и сравнить при разном DPI.
+**English** · [Русский](README.ru.md)
+
+Check the legibility of privacy, sound, loading and unloading icons on both light and dark backgrounds. Each action needs an accessible text name. Prepare 16, 24 and 32 px variants and compare them at different DPI settings.

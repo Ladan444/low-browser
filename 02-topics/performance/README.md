@@ -1,21 +1,25 @@
-# Методика замеров
+<a name="методика-замеров"></a>
+# Measurement methodology
 
-**10.1.** Сравнить исходную и новую release-сборки на одинаковых локальных страницах с текстом, формой, видео и активным JavaScript. Для каждого режима повторить сценарии с 1, 5 и 20 вкладками. Холодный запуск измерять отдельно от повторного. Зафиксировать версии ОС, движка, драйвера и объём RAM.
+**English** · [Русский](README.ru.md)
 
-**10.2.** На основном ПК проверить Windows 11, Ryzen 5 5500, 16 ГБ RAM, RTX 5060, 1440p при 180 Гц. Отдельно провести проверки Windows 10 x86 и физического Linux ARM64. Частота монитора не задаёт обязательную частоту кадров сайтов.
+**10.1.** Compare the baseline and new release builds on identical local pages with text, a form, video and active JavaScript. Repeat the scenarios with 1, 5 and 20 tabs for each mode. Measure cold starts separately from subsequent starts. Record OS, engine and driver versions, as well as RAM capacity.
 
-**10.3.** Измерять время до готовности ввода, задержку переключения до актуального кадра, память дерева процессов, CPU и GPU в покое и при видео. На Windows записывать private bytes, на Linux — PSS. Сравнивать варианты в пределах одной ОС. Для переключений фиксировать медиану и p95 по серии из 100 действий, отдельно для живых и выгруженных вкладок.
+**10.2.** On the primary test PC, check Windows 11, Ryzen 5 5500, 16 GB RAM, RTX 5060, 1440p at 180 Hz. Run separate tests on Windows 10 x86 and physical Linux ARM64 hardware. The monitor refresh rate does not impose a required website frame rate.
 
-**Предлагаемые критерии.** На пяти повторах сравнить медиану старта и памяти через минуту покоя. Ухудшение старта или p95 живого переключения более чем на 10% требует разбора до релиза. На 20 пригодных для выгрузки страницах показать снижение памяти за пределами разброса повторных замеров. После 100 циклов открытия и закрытия проверить отсутствие накопления живых WebView. Потеря защищённой активности блокирует выпуск.
+**10.3.** Measure time until input is ready, switch latency until the correct frame appears, process-tree memory, and CPU/GPU usage when idle and while playing video. Record private bytes on Windows and PSS on Linux. Compare alternatives within the same OS. For switching, record the median and p95 from 100 actions, separately for live and unloaded tabs.
 
-| ОС и движок | Коммит | Режим | Вкладки | Старт, мс | p95, мс | RAM, МиБ | CPU и GPU, % |
+**Proposed acceptance criteria.** Across five runs, compare median startup time and memory after one minute of idle time. A regression of more than 10% in startup or live switching p95 requires investigation before release. On 20 eligible pages, demonstrate memory reduction beyond the variation between runs. Check that live WebViews do not accumulate after 100 open/close cycles. Loss of protected activity blocks release.
+
+| OS and engine | Commit | Mode | Tabs | Startup, ms | p95, ms | RAM, MiB | CPU and GPU, % |
 |---|---|---|---|---|---|---|---|
 
-Для каждого прогона записывать отдельную строку. Не смешивать отложенные и живые вкладки.
+Record a separate row for each run. Do not mix deferred and live tabs.
 
-## Повторное измерение после оптимизации
+<a name="повторное-измерение-после-оптимизации"></a>
+## Remeasurement after optimisation
 
-Запускайте команды по одной из `low-browser-rs` в PowerShell 7 на Windows x64. Для каждого прогона нужен новый путь вывода. Стенд сначала создаёт скрытое окно и переносит его в центр дополнительного монитора. Среди дополнительных экранов приоритет получает 1920 × 1080 при 60 Гц (на тестовом ПК ASUS VH222). Если подключён только один монитор, используется он. Для воспроизведения исходной серии на 180 Гц явно укажите `-Monitor primary`. Обычное окно браузера эти настройки не затрагивают. Скрипт блокирует параллельный запуск в этом рабочем каталоге. Процессы WebView2 могут совместно использовать профиль оболочки, что искажает учёт памяти по дереву процессов.
+Run the following commands one at a time from `low-browser-rs` in PowerShell 7 on Windows x64. Use a new output path for each run. The harness first creates a hidden window and moves it to the centre of a secondary monitor. Among secondary displays, it prefers 1920 × 1080 at 60 Hz (ASUS VH222 on the test PC). If there is only one display, it uses that display. To reproduce the original 180 Hz series, specify `-Monitor primary` explicitly. These settings do not affect the normal browser window. The script blocks concurrent runs in this working directory. WebView2 processes may share the shell profile, which can affect process-tree memory accounting.
 
 ```powershell
 # 45 runs, 60 seconds each, temporary site profiles.
@@ -36,11 +40,12 @@
 ./tools/measure.ps1 -Modes normal -Counts 5,20 -Display hidden -RestoreCycles -Seconds 3 -Repeats 1 -Output target/restore.csv
 ```
 
-### Как читать CSV
+<a name="как-читать-csv"></a>
+### Reading the CSV
 
-- `build` содержит SHA-256 тестового EXE. Для сравнения сохранённых сборок можно передать `-Executable` с путём к ранее собранному тестовому EXE. Скрипт сам собирает текущую версию при отсутствии этого параметра.
-- В `stress` заданы 5% CPU, 384 МиБ и разрешение на автовыгрузку. В `default` заданы 25%, 1024 МиБ и запрет автовыгрузки. В `active` и `cpu` заданы 1%, 65536 МиБ и разрешение. Режим выбирается через `-Modes`. В `active` только активная страница запускает тяжёлый JS, а тестовое видео во второй фоновой странице продолжает работать.
-- `cpu` и `mib` относятся к дереву процессов. В Normal с профилем default монитор выключен. Внешний PowerShell снимает разность процессорного времени и Private Bytes для обнаруженных процессов в начале опыта. `gpu3d` даёт разовый срез суммы счётчиков 3D для этих PID. Нулевое значение не гарантирует отсутствия работы GPU. В остальных сценариях используются последние десять отсчётов встроенного измерителя и последнее значение Private Bytes. При смене состава процессов отсчёт CPU может отсутствовать.
-- `return_ms` измеряет один возврат к первой странице до готовности JavaScript. Исходное состояние задано в `target`. Затем видимый тест чередует первую и последнюю живые страницы 100 раз. `switch50_us` и `switch95_us` измеряют синхронный вызов движка. `frame50_us` и `frame95_us` включают ожидание появления цветовой метки в центре окна. Для каждой проверки считывается один пиксель через GDI. Стоимость чтения показана в `read50_us` и `read95_us`. Погрешность не вычитается. `restore_js50_us` и `restore_js95_us` измеряют отдельную серию из 100 возвратов после выгрузки до готовности документа по JavaScript. Для этой проверки доступно скрытое окно.
-- `full_bytes` и `selection_bytes` измеряют размер данных JSON в UTF-8 после декодирования в оболочке. Обёртка вызова JavaScript не учитывается. Для `resize50_us` и `resize95_us` движок 100 раз меняет ширину области между 1099 и 1100 логическими пикселями. `raf95_ms` показывает p95 интервала между callback requestAnimationFrame в оболочке. `raf_over_8ms` считает интервалы дольше 8,34 мс (полтора периода при 180 Гц). В новых CSV поле `raf_late` автоматически учитывает частоту выбранного монитора и считает интервалы длиннее полутора периодов (25 мс при 60 Гц). Это косвенная оценка задержек, без данных о выводе каждого кадра монитором.
-- `-StartupProbe` чередует обычную загрузку и запуск одной оболочки без содержимого домашней страницы. Время измеряется от Engine до готовности оболочки и, при обычном старте, загрузки домашней страницы. Через секунду собираются 30 замеров дерева процессов, затем измеряется первая навигация к локальной странице. Все запуски используют новые временные профили сайтов. Системный кэш между запусками не очищается.
+- `build` contains the SHA-256 hash of the test executable. To compare saved builds, pass `-Executable` with the path to a previously built test executable. Without that argument, the script builds the current version itself.
+- The `stress` profile uses 5% CPU, 384 MiB and permits automatic unloading. `default` uses 25%, 1024 MiB and forbids automatic unloading. `active` and `cpu` use 1%, 65536 MiB and permit it. Use `-Modes` to select the mode. In `active`, only the active page runs heavy JavaScript while the test video on the second, background page continues playing.
+- `cpu` and `mib` refer to the process tree. In Normal with the default profile, the monitor is off. External PowerShell measures changes in processor time and Private Bytes for processes detected at the beginning of the run. `gpu3d` is a one-off sum of the 3D counters for those PIDs. A zero value does not guarantee that the GPU is idle. The other scenarios use the last ten readings from the built-in monitor and the latest Private Bytes value. A CPU reading may be unavailable when the set of processes changes.
+- `return_ms` measures a single return to the first page until JavaScript is ready. `target` specifies the initial state. The visible test then alternates between the first and last live pages 100 times. `switch50_us` and `switch95_us` measure the synchronous engine call. `frame50_us` and `frame95_us` include waiting for a colour marker to appear in the centre of the window. Each check reads one pixel via GDI. `read50_us` and `read95_us` report the cost of the read; it is not subtracted. `restore_js50_us` and `restore_js95_us` measure a separate series of 100 returns after unloading until the document is ready according to JavaScript. This test can use a hidden window.
+- `full_bytes` and `selection_bytes` measure the UTF-8 byte size of JSON after decoding in the shell. The JavaScript call wrapper is excluded. For `resize50_us` and `resize95_us`, the engine changes the area width between 1099 and 1100 logical pixels 100 times. `raf95_ms` reports the p95 interval between requestAnimationFrame callbacks in the shell. `raf_over_8ms` counts intervals longer than 8.34 ms (one and a half refresh periods at 180 Hz). In newer CSVs, `raf_late` takes the selected monitor's refresh rate into account and counts intervals longer than one and a half periods (25 ms at 60 Hz). This is an indirect latency measure, not data about every frame displayed by the monitor.
+- `-StartupProbe` alternates a normal launch with a shell-only launch, without home-page content. Time is measured from Engine startup until the shell is ready and, for a normal launch, until the home page has loaded. One second later, 30 process-tree readings are collected; first navigation to a local page is then measured. All launches use new temporary site profiles. The system cache is not cleared between runs.

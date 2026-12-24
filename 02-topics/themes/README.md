@@ -1,5 +1,8 @@
-# Темы
+<a name="темы"></a>
+# Themes
 
-**08.2.** Сохранить приглашение low:~$, моноширинную типографику и русский интерфейс. Предложить тёмную и светлую темы, заметный фокус, читаемые ошибки и различимые состояния активной, приватной и выгруженной вкладки. Темы оболочки не меняют стили сайтов.
+**English** · [Русский](README.ru.md)
 
-Проверить фокус, ошибки и различимость приватного окна в обеих темах при масштабе 100%, 150% и 200%.
+**08.2.** Preserve the low:~$ prompt, monospaced typography and Russian-language interface. Provide dark and light themes, visible focus, readable error messages, and distinguishable active, private and unloaded tab states. Shell themes do not modify website styles.
+
+Check focus, errors and private-window visibility in both themes at 100%, 150% and 200% scaling.

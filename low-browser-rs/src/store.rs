@@ -11,6 +11,7 @@
 //! на Linux). Если рядом с исполняемым файлом лежит `portable.txt`, данные
 //! хранятся в подпапке `data` рядом с ним (портативный режим).
 
+use crate::appearance::{AsciiArt, Palette};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -58,6 +59,7 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
+    Custom,
 }
 
 impl Theme {
@@ -65,6 +67,7 @@ impl Theme {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::Custom => "custom",
         }
     }
 }
@@ -86,8 +89,57 @@ pub struct Settings {
     pub layout: TabLayout,
     #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
+    #[serde(default, deserialize_with = "read_palette")]
+    pub custom_palette: Option<Palette>,
+    #[serde(default, deserialize_with = "read_ascii")]
+    pub ascii_art: Option<AsciiArt>,
+    #[serde(default, deserialize_with = "read_css_extension")]
+    pub css_extension: Option<crate::css_extension::CssExtension>,
     #[serde(default, deserialize_with = "read_budget")]
     pub power: crate::energy::Budget,
+}
+
+fn read_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Palette>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<Palette>(value)
+        .ok()
+        .filter(Palette::valid))
+}
+
+fn read_ascii<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AsciiArt>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<AsciiArt>(value)
+        .ok()
+        .filter(AsciiArt::valid))
+}
+
+fn read_css_extension<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::css_extension::CssExtension>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(
+        serde_json::from_value::<crate::css_extension::CssExtension>(value)
+            .ok()
+            .filter(crate::css_extension::CssExtension::valid),
+    )
+}
+
+impl Settings {
+    pub fn effective_theme(&self) -> Theme {
+        if self.theme == Theme::Custom && self.custom_palette.as_ref().is_none_or(|p| !p.valid()) {
+            Theme::Dark
+        } else {
+            self.theme
+        }
+    }
+
+    pub fn active_palette(&self) -> Option<&Palette> {
+        if self.effective_theme() == Theme::Custom {
+            self.custom_palette.as_ref()
+        } else {
+            None
+        }
+    }
 }
 
 // An incompatible power setting must not make the entire profile unreadable.
@@ -107,6 +159,9 @@ impl Default for Settings {
             block_ads: true,
             layout: TabLayout::default(),
             theme: Theme::default(),
+            custom_palette: None,
+            ascii_art: None,
+            css_extension: None,
             power: Default::default(),
         }
     }
@@ -126,10 +181,26 @@ pub struct HistoryEntry {
     pub time: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct OnDisk {
+    #[serde(default = "schema_version")]
+    version: u8,
     settings: Settings,
     bookmarks: Vec<Bookmark>,
+}
+
+const fn schema_version() -> u8 {
+    1
+}
+
+impl Default for OnDisk {
+    fn default() -> Self {
+        Self {
+            version: schema_version(),
+            settings: Settings::default(),
+            bookmarks: Vec::new(),
+        }
+    }
 }
 
 pub struct Store {
@@ -145,7 +216,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn config_dir() -> PathBuf {
+pub fn base_config_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("LOW_BROWSER_DATA") {
         if !custom.is_empty() {
             return PathBuf::from(custom);
@@ -164,18 +235,37 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("low-browser-data"))
 }
 
+pub fn config_dir() -> PathBuf {
+    crate::profiles::active_dir().unwrap_or_else(base_config_dir)
+}
+
 impl Store {
-    pub fn load() -> Self {
-        let path = config_dir().join(FILE_NAME);
-        let disk = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<OnDisk>(&s).ok())
-            .unwrap_or_default();
-        Store {
+    pub fn load() -> Result<Self, String> {
+        if crate::profiles::active_info().temporary {
+            return Ok(Self {
+                disk: OnDisk::default(),
+                path: None,
+                history: Vec::new(),
+            });
+        }
+        Self::load_path(config_dir().join(FILE_NAME))
+    }
+
+    pub(crate) fn load_path(path: PathBuf) -> Result<Self, String> {
+        let disk = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<OnDisk>(&raw)
+                .map_err(|_| "Файл настроек повреждён; исходный файл сохранён. Другой профиль не будет открыт.".to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnDisk::default(),
+            Err(_) => return Err("Невозможно прочитать настройки профиля; файл не изменён.".into()),
+        };
+        if disk.version != schema_version() {
+            return Err("Неподдерживаемая версия настроек профиля; файл не изменён.".into());
+        }
+        Ok(Self {
             disk,
             path: Some(path),
             history: Vec::new(),
-        }
+        })
     }
 
     #[cfg(test)]
@@ -198,18 +288,76 @@ impl Store {
         self.disk.settings.layout = layout.normalized();
         self.save();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn set_power(&mut self, power: crate::energy::Budget) -> bool {
         self.disk.settings.power = power;
         self.write_snapshot().is_ok()
     }
     pub fn set_theme(&mut self, theme: Theme) -> bool {
+        if theme == Theme::Custom
+            && self
+                .disk
+                .settings
+                .custom_palette
+                .as_ref()
+                .is_none_or(|p| !p.valid())
+        {
+            return false;
+        }
         let old = self.disk.settings.theme;
         self.disk.settings.theme = theme;
         if self.write_snapshot().is_ok() {
             true
         } else {
             self.disk.settings.theme = old;
+            false
+        }
+    }
+
+    pub fn set_custom_palette(&mut self, palette: Option<Palette>) -> bool {
+        if palette.as_ref().is_some_and(|p| !p.valid()) {
+            return false;
+        }
+        let old = self.disk.settings.clone();
+        self.disk.settings.theme = if palette.is_some() {
+            Theme::Custom
+        } else {
+            Theme::Dark
+        };
+        self.disk.settings.custom_palette = palette;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings = old;
+            false
+        }
+    }
+
+    pub fn set_ascii_art(&mut self, art: Option<AsciiArt>) -> bool {
+        if art.as_ref().is_some_and(|a| !a.valid()) {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.disk.settings.ascii_art, art);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.ascii_art = old;
+            false
+        }
+    }
+
+    pub fn set_css_extension(
+        &mut self,
+        package: Option<crate::css_extension::CssExtension>,
+    ) -> bool {
+        if package.as_ref().is_some_and(|p| !p.valid()) {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.disk.settings.css_extension, package);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.css_extension = old;
             false
         }
     }
@@ -246,6 +394,44 @@ impl Store {
 
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.disk.bookmarks
+    }
+
+    /// Revalidate and merge rather than toggling or replacing existing items.
+    /// If the durable snapshot fails, roll back the entire import.
+    pub fn import_bookmarks(&mut self, incoming: &[Bookmark]) -> Result<usize, &'static str> {
+        use crate::bookmark_import::{clean_title, normalized_url, MAX_TOTAL};
+        let mut known: std::collections::HashSet<String> = self
+            .disk
+            .bookmarks
+            .iter()
+            .filter_map(|b| normalized_url(&b.url))
+            .collect();
+        let mut additions = Vec::new();
+        for bookmark in incoming {
+            let Some(url) = normalized_url(&bookmark.url) else {
+                continue;
+            };
+            if known.insert(url.clone()) {
+                additions.push(Bookmark {
+                    title: clean_title(&bookmark.title, &url),
+                    url,
+                });
+            }
+        }
+        if self.disk.bookmarks.len().saturating_add(additions.len()) > MAX_TOTAL {
+            return Err("Лимит закладок превышен; ничего не изменено.");
+        }
+        let original_len = self.disk.bookmarks.len();
+        let count = additions.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        self.disk.bookmarks.extend(additions);
+        if self.write_snapshot().is_err() {
+            self.disk.bookmarks.truncate(original_len);
+            return Err("Не удалось сохранить импорт; существующие закладки не изменены.");
+        }
+        Ok(count)
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -337,16 +523,57 @@ impl Store {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(&self.disk)?)
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("missing state directory"))?;
+        std::fs::create_dir_all(parent)?;
+        // Write the complete new snapshot before atomically replacing the old one.
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, &self.disk)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bookmark_import_merges_idempotently_and_rolls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.json");
+        let mut store = Store::load_path(path.clone()).unwrap();
+        store.toggle_bookmark("Original", "https://existing.test/");
+        let links = vec![
+            Bookmark {
+                title: "New".into(),
+                url: "https://new.test".into(),
+            },
+            Bookmark {
+                title: "Overwrite?".into(),
+                url: "https://existing.test".into(),
+            },
+        ];
+        assert_eq!(store.import_bookmarks(&links).unwrap(), 1);
+        assert_eq!(store.import_bookmarks(&links).unwrap(), 0);
+        let reopened = Store::load_path(path.clone()).unwrap();
+        assert_eq!(reopened.bookmarks().len(), 2);
+        assert_eq!(reopened.bookmarks()[0].title, "Original");
+        // Force a failed atomic snapshot without deleting the prior data.
+        let before = std::fs::read(&path).unwrap();
+        let invalid_path = root.path().join("blocked");
+        std::fs::create_dir(&invalid_path).unwrap();
+        store.path = Some(invalid_path);
+        let new = vec![Bookmark {
+            title: "Another".into(),
+            url: "https://another.test".into(),
+        }];
+        assert!(store.import_bookmarks(&new).is_err());
+        assert_eq!(store.bookmarks().len(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
     #[test]
     fn old_layout_gets_widths_and_invalid_sizes_are_clamped() {
         let old: TabLayout = serde_json::from_str(r#"{"edge":"left","compact":false}"#).unwrap();
@@ -376,6 +603,45 @@ mod tests {
     }
 
     #[test]
+    fn corrupted_and_future_profile_state_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(FILE_NAME);
+        for raw in [
+            "{bad json",
+            r#"{"version":99,"settings":{"search":"brave","homepage":"low://home","block_ads":true},"bookmarks":[]}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(Store::load_path(path.clone()).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        std::fs::write(&path, r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":true},"bookmarks":[]}"#).unwrap();
+        let store = Store::load_path(path).unwrap();
+        assert_eq!(store.settings().search, "brave");
+    }
+
+    #[test]
+    fn independent_profile_stores_do_not_share_bookmarks() {
+        use crate::profiles::{ProfileSession, Selection};
+        let root = tempfile::tempdir().unwrap();
+        let a = ProfileSession::open(root.path(), Selection::Named("work".into())).unwrap();
+        let b = ProfileSession::open(root.path(), Selection::Named("personal".into())).unwrap();
+        let mut sa = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        let sb = Store::load_path(b.path().join(FILE_NAME)).unwrap();
+        sa.toggle_bookmark("synthetic", "https://example.org/");
+        assert!(sb.bookmarks().is_empty());
+        drop(sa);
+        drop(sb);
+        assert!(Store::load_path(a.path().join(FILE_NAME))
+            .unwrap()
+            .is_bookmarked("https://example.org/"));
+        assert!(!Store::load_path(b.path().join(FILE_NAME))
+            .unwrap()
+            .is_bookmarked("https://example.org/"));
+        a.close().unwrap();
+        b.close().unwrap();
+    }
+
+    #[test]
     fn theme_migrates_and_keeps_other_preferences() {
         let mut disk: OnDisk = serde_json::from_str(
             r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":false},"bookmarks":[{"title":"Test","url":"https://example.org"}]}"#,
@@ -395,6 +661,56 @@ mod tests {
         let mut store = Store::in_memory();
         assert!(store.set_theme(Theme::Light));
         assert_eq!(store.settings().theme, Theme::Light);
+    }
+
+    #[test]
+    fn appearance_persists_atomically_without_losing_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut store = Store::in_memory();
+        store.path = Some(path.clone());
+        store.toggle_bookmark("fixture", "https://example.org/");
+        let mut palette = Palette::preset(false);
+        palette.accent = "#aaffcc".into();
+        assert!(store.set_custom_palette(Some(palette.clone())));
+        let art = AsciiArt {
+            rows: vec![" .,:;irsXA25hM#@".into()],
+        };
+        assert!(store.set_ascii_art(Some(art.clone())));
+        let disk_before_invalid = std::fs::read(&path).unwrap();
+        let disk: OnDisk = serde_json::from_slice(&disk_before_invalid).unwrap();
+        assert_eq!(disk.settings.effective_theme(), Theme::Custom);
+        assert_eq!(disk.settings.custom_palette, Some(palette));
+        assert_eq!(disk.settings.ascii_art, Some(art));
+        assert_eq!(disk.bookmarks.len(), 1);
+        assert!(!store.set_ascii_art(Some(AsciiArt {
+            rows: vec!["<script>1234".into()]
+        })));
+        assert_eq!(std::fs::read(&path).unwrap(), disk_before_invalid);
+        assert!(store.set_theme(Theme::Light));
+        assert!(store.settings().custom_palette.is_some());
+        assert!(store.set_theme(Theme::Custom));
+        assert!(store.set_custom_palette(None));
+        assert!(store.set_ascii_art(None));
+        let disk: OnDisk = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk.settings.effective_theme(), Theme::Dark);
+        assert!(disk.settings.custom_palette.is_none());
+        assert!(disk.settings.ascii_art.is_none());
+        assert_eq!(disk.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn malformed_appearance_falls_back_without_erasing_other_state() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["search"] = "brave".into();
+        value["theme"] = "custom".into();
+        value["custom_palette"] = serde_json::json!({"version":1,"css":"<script>"});
+        value["ascii_art"] = serde_json::json!({"rows":["<script>1234"]});
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.effective_theme(), Theme::Dark);
+        assert_eq!(settings.search, "brave");
+        assert!(settings.custom_palette.is_none());
+        assert!(settings.ascii_art.is_none());
     }
 
     #[test]

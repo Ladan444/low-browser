@@ -30,6 +30,25 @@ pub fn run(session: String) -> ! {
     {
         updater.finish();
     }
+    #[cfg(windows)]
+    let browser_exit = app.engine.as_ref().map(|engine| engine.browser_exit());
+    drop(app.engine.take());
+    #[cfg(windows)]
+    {
+        if let Some(exit) = browser_exit {
+            let normal = exit.wait(
+                std::time::Duration::from_secs(12),
+                crate::windows_shutdown::pump_shutdown_messages,
+            );
+            if !normal {
+                // Leave the temporary marker for cleanup on a later launch if
+                // the engine did not finish releasing its profile directories.
+                crate::profiles::shutdown_deferred();
+                std::process::exit(0);
+            }
+        }
+    }
+    crate::profiles::shutdown();
     std::process::exit(0);
 }
 
@@ -37,13 +56,15 @@ pub fn run(session: String) -> ! {
 struct WinitSpawner {
     window: Window,
     web_context: WebContext,
+    chrome_context: WebContext,
 }
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(crate) fn test_spawner(window: Window, dir: std::path::PathBuf) -> Box<dyn ChildSpawner> {
     Box::new(WinitSpawner {
         window,
-        web_context: WebContext::new(Some(dir)),
+        web_context: WebContext::new(Some(dir.join("sites"))),
+        chrome_context: WebContext::new(Some(dir.join("chrome"))),
     })
 }
 
@@ -80,7 +101,12 @@ impl ChildSpawner for WinitSpawner {
         }
     }
     fn spawn_chrome(&mut self, ctx: &SpawnCtx, bounds: Rect) -> wry::Result<wry::WebView> {
-        build_chrome_builder(ctx, bounds).build_as_child(&self.window)
+        build_chrome_builder(
+            ctx,
+            wry::WebViewBuilder::new_with_web_context(&mut self.chrome_context),
+            bounds,
+        )
+        .build_as_child(&self.window)
     }
 
     fn spawn_tab(
@@ -92,7 +118,10 @@ impl ChildSpawner for WinitSpawner {
         visible: bool,
     ) -> wry::Result<wry::WebView> {
         let builder = wry::WebViewBuilder::new_with_web_context(&mut self.web_context);
-        build_tab_builder(ctx, builder, tab_id, url, bounds, visible).build_as_child(&self.window)
+        let view = build_tab_builder(ctx, builder, tab_id, url, bounds, visible)
+            .build_as_child(&self.window)?;
+        crate::native_shortcuts::attach(&view, tab_id, Arc::clone(&ctx.proxy))?;
+        Ok(view)
     }
 }
 
@@ -120,7 +149,10 @@ impl ApplicationHandler<AppEvent> for App {
             return; // resumed может вызываться повторно
         }
         let attributes = Window::default_attributes()
-            .with_title("LOW-BROWSER")
+            .with_title(format!(
+                "LOW-BROWSER — {}",
+                crate::profiles::active_info().label
+            ))
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0));
         #[cfg(windows)]
@@ -148,21 +180,35 @@ impl ApplicationHandler<AppEvent> for App {
             let _ = proxy.send_event(event);
         });
 
-        let web_context = WebContext::new(Some(crate::store::config_dir().join("webview")));
+        let dir = crate::profiles::active_webview_dir()
+            .unwrap_or_else(|| crate::startup_error("Профиль недоступен."));
+        let dir = crate::profiles::native_webview_path(&dir)
+            .unwrap_or_else(|error| crate::startup_error(&error));
+        let web_context = WebContext::new(Some(dir));
+        let chrome_dir = crate::profiles::active_chrome_dir()
+            .unwrap_or_else(|| crate::startup_error("Профиль оболочки недоступен."));
+        let chrome_dir = crate::profiles::native_webview_path(&chrome_dir)
+            .unwrap_or_else(|error| crate::startup_error(&error));
         let spawner = WinitSpawner {
             window,
             web_context,
+            chrome_context: WebContext::new(Some(chrome_dir)),
         };
-        let mut engine = Engine::new(Box::new(spawner), session, proxy_arc);
+        let mut engine = Engine::new(Box::new(spawner), session, proxy_arc)
+            .unwrap_or_else(|error| crate::startup_error(&error));
 
         if let Err(error) = engine.start(logical.width.max(1.0), logical.height.max(1.0)) {
-            eprintln!("Ошибка: не удалось создать webview: {error}");
-            std::process::exit(1);
+            drop(engine);
+            crate::startup_error(&format!("Не удалось создать webview: {error}"));
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            updater.start_check();
-            engine.updater = Some(updater);
+            // The updater replaces the one shared executable. Only the default
+            // profile owns its controls; temporary windows never query releases.
+            if crate::profiles::active_info().id == "default" {
+                updater.start_check();
+                engine.updater = Some(updater);
+            }
         }
         self.engine = Some(engine);
     }

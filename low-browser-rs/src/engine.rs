@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::Rect;
 
+use crate::appearance::{AsciiArt, Palette};
 use crate::model::AppEvent;
 use crate::pages::{self, PageCtx};
 use crate::privacy::{page_init_script, Blocklist};
@@ -16,6 +17,9 @@ use crate::store::{config_dir, Edge, Store, TabLayout, Theme};
 #[cfg(windows)]
 #[path = "adaptive.rs"]
 mod adaptive;
+#[cfg(target_os = "linux")]
+#[path = "linux_adaptive.rs"]
+mod linux_adaptive;
 
 const NAV: f64 = 52.;
 const STRIP: f64 = 44.;
@@ -33,6 +37,7 @@ pub struct SpawnCtx {
     pub blocklist_size: usize,
     /// true, если custom-протокол low уже зарегистрирован в общем контексте.
     pub protocol_registered: Arc<AtomicBool>,
+    internal_ipc_token: Option<String>,
 }
 
 /// Создание дочерних webview реализуется платформой (build_as_child / build_gtk).
@@ -57,6 +62,15 @@ pub enum CommandOutcome {
     Exit,
 }
 
+struct PendingCssExtension {
+    instance: u64,
+    document: u64,
+    request: u64,
+    token: String,
+    expires: std::time::Instant,
+    package: crate::css_extension::CssExtension,
+}
+
 struct TabView {
     id: u64,
     url: String,
@@ -70,13 +84,15 @@ struct TabView {
     document: u64,
     // Expected Started + Finished sequence for an explicit GET issued by LOW.
     // A later in-page navigation may be a POST and is only eligible for suspension.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     reloadable_document: u64,
     loading: bool,
     downloads: usize,
     pinned: bool,
     #[cfg(windows)]
     background: adaptive::Background,
+    #[cfg(target_os = "linux")]
+    linux_background: linux_adaptive::Background,
 }
 
 impl TabView {
@@ -103,6 +119,23 @@ impl TabView {
     }
 }
 
+struct PendingPasswordImport {
+    token: String,
+    request: u64,
+    expires: std::time::Instant,
+    plan: crate::password_import::Plan,
+    _timer_cancel: std::sync::mpsc::Sender<()>,
+}
+
+struct PendingBookmarkImport {
+    instance: u64,
+    document: u64,
+    request: u64,
+    token: String,
+    expires: std::time::Instant,
+    plan: crate::bookmark_import::Plan,
+}
+
 pub struct Engine {
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub updater: Option<crate::update::Updater>,
@@ -114,8 +147,22 @@ pub struct Engine {
     active: u64,
     next_tab_id: u64,
     panel: bool,
+    vault: Option<crate::vault::Vault>,
+    vault_ready: bool,
+    password_import: Option<PendingPasswordImport>,
+    bookmark_import: Option<PendingBookmarkImport>,
+    css_extension_pending: Option<PendingCssExtension>,
+    zapret: crate::zapret_info::Panel,
+    #[cfg(test)]
+    zapret_check_fixture: Option<crate::zapret_info::ReleaseInfo>,
     #[cfg(windows)]
     governor: adaptive::Governor,
+    #[cfg(target_os = "linux")]
+    linux_governor: linux_adaptive::Governor,
+    #[cfg(target_os = "linux")]
+    linux_epoch: u64,
+    #[cfg(target_os = "linux")]
+    linux_meter: Option<std::sync::mpsc::Sender<()>>,
     #[cfg(windows)]
     epoch: u64,
     probe_id: u64,
@@ -126,6 +173,40 @@ pub struct Engine {
     last_size: (f64, f64),
     #[cfg(windows)]
     last_maximized: Option<bool>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Release all children before the owning native window and profile WebContext.
+        self.tabs.clear();
+        self.chrome.take();
+    }
+}
+
+fn secure_vault_chrome(view: &wry::WebView) -> bool {
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        // Never allow the native WebView autofill layer to persist the vault
+        // form. If the engine cannot prove those settings, leave vault disabled.
+        unsafe {
+            view.webview()
+                .Settings()
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings4>())
+                .and_then(|settings| {
+                    settings.SetIsPasswordAutosaveEnabled(false)?;
+                    settings.SetIsGeneralAutofillEnabled(false)
+                })
+                .is_ok()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        cfg!(target_os = "linux") // WebKitGTK chrome builder is ephemeral.
+    }
 }
 
 fn lock_store(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
@@ -173,6 +254,17 @@ fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
 }
 
 // WebView2 maps the initial custom URL, but load_url passes through unchanged.
+fn refresh_css_style(ctx: &SpawnCtx, view: &wry::WebView) {
+    if let Some(script) = view.url().ok().and_then(|url| {
+        crate::css_extension::site_script(
+            lock_store(&ctx.store).settings().css_extension.as_ref(),
+            &url,
+        )
+    }) {
+        let _ = view.evaluate_script(&script);
+    }
+}
+
 fn view_url(url: &str) -> String {
     if cfg!(windows) && url.starts_with("low://") {
         url.replacen("low://", "http://low.", 1)
@@ -200,6 +292,7 @@ pub fn build_tab_builder<'a>(
     let nav_blocked = Arc::clone(&ctx.blocked);
     let nav_store = Arc::clone(&ctx.store);
     let ipc_proxy = Arc::clone(&ctx.proxy);
+    let ipc_token = ctx.internal_ipc_token.clone();
     let protocol_store = Arc::clone(&ctx.store);
     let protocol_blocked = Arc::clone(&ctx.blocked);
     let protocol_session = Arc::clone(&ctx.session);
@@ -208,6 +301,14 @@ pub fn build_tab_builder<'a>(
 
     #[cfg(windows)]
     let builder = builder.with_initialization_script(include_str!("../assets/activity.js"));
+    let builder = if let Some(token) = ctx.internal_ipc_token.as_deref() {
+        builder.with_initialization_script(crate::ipc_policy::internal_init_script(
+            token,
+            cfg!(windows),
+        ))
+    } else {
+        builder
+    };
     let builder = builder
         .with_url(url)
         .with_bounds(bounds)
@@ -229,13 +330,15 @@ pub fn build_tab_builder<'a>(
             end_proxy(AppEvent::Download(tab_id, false))
         })
         .with_ipc_handler(move |req: http::Request<String>| {
-            let event = if req.uri().to_string().trim_end_matches('/') == view_url("low://settings")
-            {
-                AppEvent::Settings(tab_id, req.into_body())
-            } else {
-                AppEvent::Ipc(tab_id, req.into_body())
-            };
-            (ipc_proxy)(event);
+            let source = crate::ipc_policy::page_source(&req.uri().to_string(), cfg!(windows));
+            if let Some(body) = crate::ipc_policy::authenticated_page_message(
+                req.body(),
+                ipc_token.as_deref(),
+                source,
+            ) {
+                (ipc_proxy)(AppEvent::TrustedPage(tab_id, source, body));
+            }
+            // No raw page payload is trusted, even if it says a browser shortcut.
         })
         .with_navigation_handler(move |target: String| -> bool {
             if target.starts_with("low://") {
@@ -284,6 +387,7 @@ pub fn build_tab_builder<'a>(
                     .status(200)
                     .header("content-type", "text/html; charset=utf-8")
                     .header("cache-control", "no-store")
+                    .header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
                     .body(body)
                     .unwrap_or_else(|_| {
                         http::Response::builder()
@@ -299,10 +403,17 @@ pub fn build_tab_builder<'a>(
 }
 
 /// Общий конструктор оболочки (адресной строки и вкладок).
-pub fn build_chrome_builder<'a>(ctx: &SpawnCtx, bounds: Rect) -> wry::WebViewBuilder<'a> {
+pub fn build_chrome_builder<'a>(
+    ctx: &SpawnCtx,
+    builder: wry::WebViewBuilder<'a>,
+    bounds: Rect,
+) -> wry::WebViewBuilder<'a> {
     let ipc_proxy = Arc::clone(&ctx.proxy);
-    wry::WebViewBuilder::new()
+    builder
         .with_html(crate::assets::chrome_html())
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_bounds(bounds)
         .with_visible(true)
         .with_clipboard(true)
@@ -315,12 +426,26 @@ pub fn build_chrome_builder<'a>(ctx: &SpawnCtx, bounds: Rect) -> wry::WebViewBui
 }
 
 impl Engine {
+    #[cfg(windows)]
+    pub(crate) fn browser_exit(&self) -> crate::windows_shutdown::BrowserExit {
+        crate::windows_shutdown::BrowserExit::capture(
+            self.chrome
+                .iter()
+                .chain(self.tabs.iter().filter_map(|tab| tab.view.as_ref())),
+        )
+    }
     pub fn new(
         spawner: Box<dyn ChildSpawner>,
         session: String,
         proxy: Arc<dyn Fn(AppEvent) + Send + Sync>,
-    ) -> Self {
-        Self::with_store(spawner, session, proxy, Store::load(), &config_dir())
+    ) -> Result<Self, String> {
+        Ok(Self::with_store(
+            spawner,
+            session,
+            proxy,
+            Store::load()?,
+            &config_dir(),
+        ))
     }
 
     fn with_store(
@@ -335,6 +460,10 @@ impl Engine {
         let blocklist =
             Blocklist::with_user_file(crate::assets::BLOCKLIST, &dir.join("blocklist.txt"));
         let blocklist_size = blocklist.len();
+        let mut random = [0u8; 32];
+        let internal_ipc_token = getrandom::fill(&mut random)
+            .ok()
+            .map(|_| random.iter().map(|b| format!("{b:02x}")).collect());
         Engine {
             ctx: SpawnCtx {
                 proxy,
@@ -345,6 +474,7 @@ impl Engine {
                 tab_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 blocklist_size,
                 protocol_registered: Arc::new(AtomicBool::new(false)),
+                internal_ipc_token,
             },
             spawner,
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -355,8 +485,22 @@ impl Engine {
             active: 0,
             next_tab_id: 1,
             panel: false,
+            vault: None,
+            vault_ready: false,
+            password_import: None,
+            bookmark_import: None,
+            css_extension_pending: None,
+            zapret: Default::default(),
+            #[cfg(test)]
+            zapret_check_fixture: None,
             #[cfg(windows)]
             governor: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_governor: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_epoch: 0,
+            #[cfg(target_os = "linux")]
+            linux_meter: None,
             #[cfg(windows)]
             epoch: 0,
             probe_id: 0,
@@ -378,12 +522,15 @@ impl Engine {
         let chrome = self
             .spawner
             .spawn_chrome(&self.ctx, rect(0., 0., width, height))?;
+        self.vault_ready = secure_vault_chrome(&chrome);
         self.chrome = Some(chrome);
         self.last_size = (width, height);
         let home = lock_store(&self.ctx.store).settings().homepage.clone();
         self.spawn_tab(&home, width, height)?;
         #[cfg(windows)]
         self.restart_meter();
+        #[cfg(target_os = "linux")]
+        self.linux_restart_meter();
         self.layout(width, height);
         self.sync_chrome();
         Ok(())
@@ -408,6 +555,8 @@ impl Engine {
         }
         #[cfg(windows)]
         self.mark_background();
+        #[cfg(target_os = "linux")]
+        self.linux_mark_background();
         self.tabs.push(TabView {
             id,
             url: url.clone(),
@@ -418,13 +567,15 @@ impl Engine {
             clipped: self.expanded,
             instance: id,
             document: 0,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             reloadable_document: 2,
             loading: true,
             downloads: 0,
             pinned: false,
             #[cfg(windows)]
             background: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_background: Default::default(),
         });
         self.active = id;
         self.ctx.tab_count.store(self.tabs.len(), Ordering::Relaxed);
@@ -550,7 +701,7 @@ impl Engine {
             }
         }
         self.last_size = (width, height);
-        if !self.panel {
+        if !self.panel && self.vault.is_none() {
             self.resize_active();
         }
     }
@@ -572,7 +723,7 @@ impl Engine {
             return false;
         };
         tab.instance = instance;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             tab.reloadable_document = tab.document + 2;
         }
@@ -604,12 +755,17 @@ impl Engine {
             self.mark_background();
             self.tabs[index].wake();
         }
+        #[cfg(target_os = "linux")]
+        if previous != id {
+            self.linux_mark_background();
+        }
         self.active = id;
         self.resize_active();
         if let Some(view) = self.active_view() {
             if previous != id || !live {
                 let _ = view.set_visible(true);
             }
+            refresh_css_style(&self.ctx, view);
             let _=view.evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
             let _ = view.focus();
         }
@@ -671,10 +827,11 @@ impl Engine {
             let home = lock_store(&self.ctx.store).settings().homepage.clone();
             let _ = self.spawn_tab(&home, w, h);
         }
-        if reveal && !self.panel {
+        if reveal && !self.panel && self.vault.is_none() {
             self.resize_active();
             if let Some(view) = self.active_view() {
                 let _ = view.set_visible(true);
+                refresh_css_style(&self.ctx, view);
             }
         }
         self.sync_chrome();
@@ -700,6 +857,18 @@ impl Engine {
                 self.on_suspended(instance, token, ok);
                 CommandOutcome::Done
             }
+            #[cfg(target_os = "linux")]
+            AppEvent::LinuxMeter(epoch, reading) => {
+                if epoch == self.linux_epoch {
+                    self.linux_on_sample(reading);
+                }
+                CommandOutcome::Done
+            }
+            #[cfg(target_os = "linux")]
+            AppEvent::LinuxChecked(instance, token, safe) => {
+                self.linux_checked(instance, token, safe);
+                CommandOutcome::Done
+            }
             AppEvent::Activity(instance, probe_id, result) => {
                 if self.panel && self.probe_id == probe_id {
                     self.finish_discard(instance, &result);
@@ -715,12 +884,50 @@ impl Engine {
                 self.sync_update();
                 CommandOutcome::Done
             }
+            AppEvent::ZapretMetadata(generation, result) => {
+                let current = if self.panel || self.vault.is_some() {
+                    None
+                } else {
+                    self.active_settings_document()
+                };
+                if let Some((request, result)) = self.zapret.finish(generation, current, result) {
+                    let payload = match result {
+                        Ok(release) => json!({"request":request,"release":release}),
+                        Err(error) => json!({"request":request,"error":error}),
+                    };
+                    self.bookmark_reply("lowZapretMetadata", &payload);
+                }
+                CommandOutcome::Done
+            }
             AppEvent::Page(instance, loading) => {
+                if loading {
+                    self.zapret.invalidate(instance);
+                }
+                if loading
+                    && self
+                        .bookmark_import
+                        .as_ref()
+                        .is_some_and(|p| p.instance == instance)
+                {
+                    self.bookmark_import = None;
+                }
+                if loading
+                    && self
+                        .css_extension_pending
+                        .as_ref()
+                        .is_some_and(|p| p.instance == instance)
+                {
+                    self.css_extension_pending = None;
+                }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(instance)) {
                     tab.loading = loading;
                     #[cfg(windows)]
                     if loading {
                         tab.wake();
+                    }
+                    #[cfg(target_os = "linux")]
+                    if loading {
+                        tab.linux_reset();
                     }
                     tab.document += 1;
                     if !loading {
@@ -731,6 +938,9 @@ impl Engine {
                             .filter(|u| crate::energy::restorable(u))
                         {
                             tab.url = url;
+                        }
+                        if let Some(view) = &tab.view {
+                            refresh_css_style(&self.ctx, view);
                         }
                     }
                     self.sync_chrome();
@@ -752,14 +962,43 @@ impl Engine {
                 }
                 CommandOutcome::Done
             }
-            AppEvent::Ipc(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
-                self.handle_ipc(&body, false, false)
+            AppEvent::TrustedPage(id, source, body)
+                if self.active_tab().is_some_and(|t| {
+                    t.owns(id)
+                        && t.view.as_ref().and_then(|v| v.url().ok()).is_some_and(|u| {
+                            crate::ipc_policy::page_source(&u, cfg!(windows)) == source
+                        })
+                }) =>
+            {
+                let body = zeroize::Zeroizing::new(body);
+                self.handle_ipc(&body, source)
             }
-            AppEvent::Chrome(body) => self.handle_ipc(&body, true, false),
-            AppEvent::Settings(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
-                self.handle_ipc(&body, false, true)
+            AppEvent::Shortcut(id, shortcut) if self.active_tab().is_some_and(|t| t.owns(id)) => {
+                self.handle_ipc(
+                    &json!({"cmd":shortcut.command()}).to_string(),
+                    crate::ipc_policy::Source::Shortcut,
+                )
             }
-            AppEvent::Settings(..) | AppEvent::Ipc(..) => CommandOutcome::Done,
+            AppEvent::VaultImportExpired(token) => {
+                if self
+                    .password_import
+                    .as_ref()
+                    .is_some_and(|p| p.token == token)
+                {
+                    if let Some(pending) = self.password_import.take() {
+                        self.vault_send("lowVaultCsvExpired", &pending.request);
+                    }
+                }
+                CommandOutcome::Done
+            }
+            AppEvent::Chrome(body) => {
+                let body = zeroize::Zeroizing::new(body);
+                self.handle_ipc(&body, crate::ipc_policy::Source::Chrome)
+            }
+            AppEvent::Settings(..)
+            | AppEvent::Ipc(..)
+            | AppEvent::TrustedPage(..)
+            | AppEvent::Shortcut(..) => CommandOutcome::Done,
             AppEvent::Title(id, title) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(id)) {
                     tab.title = if title.trim().is_empty() {
@@ -775,7 +1014,8 @@ impl Engine {
                 CommandOutcome::Done
             }
             AppEvent::NewTab(instance, url) => {
-                if self.panel || !self.tabs.iter().any(|t| t.owns(instance)) {
+                if self.panel || self.vault.is_some() || !self.tabs.iter().any(|t| t.owns(instance))
+                {
                     return CommandOutcome::Done;
                 }
                 let (w, h) = self.last_size;
@@ -783,6 +1023,412 @@ impl Engine {
                 self.sync_chrome();
                 CommandOutcome::Done
             }
+        }
+    }
+
+    fn active_settings_document(&self) -> Option<(u64, u64)> {
+        let tab = self.active_tab()?;
+        if tab.loading {
+            return None;
+        }
+        let url = tab.view.as_ref()?.url().ok()?;
+        if url.trim_end_matches('/') != view_url("low://settings") {
+            return None;
+        }
+        Some((tab.instance, tab.document))
+    }
+
+    fn bookmark_reply(&self, function: &str, payload: &Value) {
+        if self.active_settings_document().is_none() {
+            return;
+        }
+        if let Some(view) = self.active_view() {
+            // The navigation may race the queued evaluation. Verify the actual
+            // JS location too, and expose no local data to a newly loaded site.
+            let expected = serde_json::to_string(&view_url("low://settings")).unwrap();
+            let script = format!(
+                r#"if(location.href.replace(/\/+$/,'')==={expected})window.{function}?.({payload})"#
+            );
+            let _ = view.evaluate_script(&script);
+        }
+    }
+
+    fn css_extension_command(&mut self, cmd: &str, msg: &Value) {
+        let Some((instance, document)) = self.active_settings_document() else {
+            return;
+        };
+        let request = msg
+            .get("request")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        match cmd {
+            "css-extension-preview" => {
+                self.css_extension_pending = None;
+                let manifest = msg.get("manifest").and_then(Value::as_str).unwrap_or("");
+                let files = msg
+                    .get("files")
+                    .cloned()
+                    .and_then(|v| {
+                        serde_json::from_value::<std::collections::BTreeMap<String, String>>(v).ok()
+                    })
+                    .unwrap_or_default();
+                match crate::css_extension::CssExtension::from_local(manifest, &files) {
+                    Ok(package) => {
+                        let mut random = [0u8; 16];
+                        if getrandom::fill(&mut random).is_err() {
+                            return;
+                        }
+                        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+                        let reply = json!({"request":request,"name":package.name,"version":package.version,"origins":package.origins(),"token":token});
+                        self.css_extension_pending = Some(PendingCssExtension {
+                            instance,
+                            document,
+                            request,
+                            token,
+                            expires: std::time::Instant::now()
+                                + std::time::Duration::from_secs(120),
+                            package,
+                        });
+                        self.bookmark_reply("lowCssPreview", &reply);
+                    }
+                    Err(error) => self
+                        .bookmark_reply("lowCssPreview", &json!({"request":request,"error":error})),
+                }
+            }
+            "css-extension-cancel" => self.css_extension_pending = None,
+            "css-extension-confirm" => {
+                let Some(plan) = self.css_extension_pending.take() else {
+                    return;
+                };
+                if msg.get("confirmed") != Some(&Value::Bool(true))
+                    || msg.get("token").and_then(Value::as_str) != Some(plan.token.as_str())
+                    || plan.instance != instance
+                    || plan.document != document
+                    || plan.request != request
+                    || std::time::Instant::now() >= plan.expires
+                {
+                    return;
+                }
+                let saved = lock_store(&self.ctx.store).set_css_extension(Some(plan.package));
+                self.css_extension_saved(saved);
+            }
+            "css-extension-remove" if msg.get("confirmed") == Some(&Value::Bool(true)) => {
+                self.css_extension_pending = None;
+                let saved = lock_store(&self.ctx.store).set_css_extension(None);
+                self.css_extension_saved(saved);
+            }
+            _ => {}
+        }
+    }
+
+    fn zapret_command(&mut self, cmd: &str, msg: &Value) {
+        let Some(document) = self.active_settings_document() else {
+            return;
+        };
+        let Some(request) = msg["request"].as_u64() else {
+            return;
+        };
+        if msg["confirmed"] != true {
+            return;
+        }
+        match cmd {
+            "zapret-check" => match self.zapret.begin(document, request) {
+                Ok(generation) => {
+                    let proxy = self.ctx.proxy.clone();
+                    #[cfg(test)]
+                    if let Some(release) = self.zapret_check_fixture.take() {
+                        proxy(AppEvent::ZapretMetadata(generation, Ok(release)));
+                        return;
+                    }
+                    std::thread::spawn(move || {
+                        proxy(AppEvent::ZapretMetadata(
+                            generation,
+                            crate::zapret_info::check(),
+                        ));
+                    });
+                }
+                Err(error) => self.bookmark_reply(
+                    "lowZapretMetadata",
+                    &json!({"request":request,"error":error}),
+                ),
+            },
+            "zapret-verify" => {
+                let Some(encoded) = msg["archive"].as_str() else {
+                    return;
+                };
+                let result = self.zapret.verify(document, request, encoded);
+                let payload = match result {
+                    Ok(matches) => json!({"request":request,"matches":matches}),
+                    Err(error) => json!({"request":request,"error":error}),
+                };
+                self.bookmark_reply("lowZapretVerify", &payload);
+            }
+            _ => {}
+        }
+    }
+
+    fn css_extension_saved(&mut self, saved: bool) {
+        if saved {
+            for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                refresh_css_style(&self.ctx, view);
+            }
+            self.bookmark_reply("lowCssSaved", &json!({"saved":true}));
+            self.set_status("[ ok ] CSS-пакет сохранён".into());
+            self.reload_internal_if_active();
+        } else {
+            self.bookmark_reply("lowCssSaved", &json!({"saved":false}));
+            self.set_status("[ error ] CSS-пакет не сохранён".into());
+            self.sync_chrome();
+        }
+    }
+
+    fn bookmark_import_command(&mut self, cmd: &str, msg: &Value) {
+        let Some((instance, document)) = self.active_settings_document() else {
+            self.bookmark_import = None;
+            return;
+        };
+        let request = msg["request"].as_u64().unwrap_or_default();
+        match cmd {
+            "bookmarks-import-cancel" => {
+                self.bookmark_import = None;
+            }
+            "bookmarks-import-preview" => {
+                self.bookmark_import = None;
+                let Some(raw) = msg["value"].as_str() else {
+                    return;
+                };
+                let existing = lock_store(&self.ctx.store).bookmarks().to_vec();
+                match crate::bookmark_import::make_plan(raw, &existing) {
+                    Ok(plan) => {
+                        let mut random = [0u8; 16];
+                        if getrandom::fill(&mut random).is_err() {
+                            self.bookmark_reply("lowBookmarkPreview",&json!({"request":request,"error":"Не удалось создать защищённое подтверждение импорта."}));
+                            return;
+                        }
+                        let token = random
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>();
+                        let info = crate::profiles::active_info();
+                        let label = if info.temporary {
+                            format!("{} · до закрытия", info.label)
+                        } else {
+                            info.label
+                        };
+                        self.bookmark_reply("lowBookmarkPreview",&json!({"request":request,"token":token,"profile":label,"preview":plan.preview()}));
+                        self.bookmark_import = Some(PendingBookmarkImport {
+                            instance,
+                            document,
+                            request,
+                            token,
+                            expires: std::time::Instant::now()
+                                + std::time::Duration::from_secs(300),
+                            plan,
+                        });
+                    }
+                    Err(error) => self.bookmark_reply(
+                        "lowBookmarkPreview",
+                        &json!({"request":request,"error":error.message()}),
+                    ),
+                }
+            }
+            "bookmarks-import-confirm" if msg["confirmed"] == true => {
+                let pending = self.bookmark_import.take().filter(|p| {
+                    p.instance == instance
+                        && p.document == document
+                        && p.request == request
+                        && std::time::Instant::now() < p.expires
+                        && msg["token"].as_str() == Some(p.token.as_str())
+                });
+                let Some(pending) = pending else {
+                    self.bookmark_reply("lowBookmarkResult",&json!({"request":request,"message":"Предпросмотр устарел. Выберите HTML-файл снова; ничего не изменено."}));
+                    return;
+                };
+                let result = lock_store(&self.ctx.store).import_bookmarks(&pending.plan.additions);
+                let message = match result {
+                    Ok(count) => {
+                        format!("Импортировано: {count}. Существующие закладки сохранены.")
+                    }
+                    Err(error) => error.to_owned(),
+                };
+                self.bookmark_reply(
+                    "lowBookmarkResult",
+                    &json!({"request":request,"message":message}),
+                );
+                self.sync_chrome();
+            }
+            _ => (),
+        }
+    }
+
+    fn vault_send(&self, function: &str, value: &impl serde::Serialize) {
+        if let (Some(chrome), Ok(encoded)) = (&self.chrome, serde_json::to_string(value)) {
+            let encoded = zeroize::Zeroizing::new(encoded);
+            let script =
+                zeroize::Zeroizing::new(format!("window.{function}?.({})", encoded.as_str()));
+            let _ = chrome.evaluate_script(script.as_str());
+        }
+    }
+
+    fn vault_rows(&self) {
+        if let Some(vault) = &self.vault {
+            match vault.list() {
+                Ok(items) => self.vault_send("lowVaultRows", &items),
+                Err(error) => {
+                    self.vault_send("lowVaultRows", &Vec::<crate::vault::Item>::new());
+                    self.vault_send("lowVaultStatus", &error.message());
+                }
+            }
+        }
+    }
+
+    fn password_import_command(&mut self, action: &str, msg: &Value) {
+        if action == "password-import-cancel" {
+            self.password_import = None;
+            return;
+        }
+        let Some(vault) = self.vault.as_mut() else {
+            self.password_import = None;
+            return;
+        };
+        let request = msg["request"].as_u64().unwrap_or_default();
+        match action {
+            "password-import-preview" => {
+                self.password_import = None;
+                let Some(raw) = msg["csv"].as_str() else {
+                    return;
+                };
+                match crate::password_import::prepare(raw, vault) {
+                    Ok(plan) => {
+                        let mut random = [0u8; 16];
+                        if getrandom::fill(&mut random).is_err() {
+                            self.vault_send("lowVaultCsvPreview",&json!({"request":request,"error":"Не удалось создать подтверждение импорта."}));
+                            return;
+                        }
+                        let token = random
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>();
+                        let info = crate::profiles::active_info();
+                        self.vault_send("lowVaultCsvPreview",&json!({"request":request,"token":token,"profile":info.label,"preview":plan.preview()}));
+                        let expiry = std::time::Duration::from_secs(120);
+                        let proxy = Arc::clone(&self.ctx.proxy);
+                        let timer_token = token.clone();
+                        let (timer_cancel, timer_wait) = std::sync::mpsc::channel::<()>();
+                        std::thread::spawn(move || {
+                            // Dropping a cancelled/confirmed pending plan
+                            // immediately disconnects the timer; no sleeper
+                            // accumulation while repeatedly picking files.
+                            if matches!(
+                                timer_wait.recv_timeout(expiry),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            ) {
+                                proxy(AppEvent::VaultImportExpired(timer_token));
+                            }
+                        });
+                        self.password_import = Some(PendingPasswordImport {
+                            token,
+                            request,
+                            expires: std::time::Instant::now() + expiry,
+                            plan,
+                            _timer_cancel: timer_cancel,
+                        });
+                    }
+                    Err(error) => self.vault_send(
+                        "lowVaultCsvPreview",
+                        &json!({"request":request,"error":error.message()}),
+                    ),
+                }
+            }
+            "password-import-confirm" if msg["confirmed"] == true => {
+                let pending = self.password_import.take().filter(|p| {
+                    p.request == request
+                        && std::time::Instant::now() < p.expires
+                        && msg["token"].as_str() == Some(p.token.as_str())
+                });
+                let Some(pending) = pending else {
+                    self.vault_send("lowVaultCsvPreview",&json!({"request":request,"error":"Предпросмотр устарел. Выберите CSV снова; ничего не сохранено."}));
+                    return;
+                };
+                let result = pending.plan.apply(vault);
+                self.vault_rows();
+                self.vault_send(
+                    "lowVaultCsvResult",
+                    &json!({"request":request,"result":result}),
+                );
+            }
+            _ => (),
+        }
+    }
+
+    fn vault_command(&mut self, msg: &Value) {
+        let action = msg["action"].as_str().unwrap_or_default();
+        if matches!(
+            action,
+            "password-import-preview" | "password-import-confirm" | "password-import-cancel"
+        ) {
+            self.password_import_command(action, msg);
+            return;
+        }
+        if action == "open" && self.vault.is_none() {
+            if !self.vault_ready {
+                return;
+            }
+            match crate::vault_native::open() {
+                Ok(vault) => {
+                    self.vault = Some(vault);
+                    if let Some(view) = self.active_view() {
+                        let _ = view.set_visible(false);
+                    }
+                    if let Some(chrome) = &self.chrome {
+                        let _ = chrome.focus();
+                    }
+                    self.sync_chrome();
+                }
+                Err(error) => {
+                    self.set_status(error.message().into());
+                    self.sync_chrome();
+                }
+            }
+            return;
+        }
+        if action == "close" && self.vault.take().is_some() {
+            self.password_import = None;
+            self.vault_send("lowVaultClear", &true);
+            self.resize_active();
+            if let Some(view) = self.active_view() {
+                let _ = view.set_visible(true);
+                let _ = view.focus();
+            }
+            self.sync_chrome();
+            return;
+        }
+        let Some(vault) = &mut self.vault else { return };
+        let text = |key: &str| msg[key].as_str().unwrap_or_default();
+        match action {
+            "list" => self.vault_rows(),
+            "add" => {
+                let result = vault.add(text("origin"), text("username"), text("password"));
+                self.vault_rows();
+                self.vault_send(
+                    "lowVaultStatus",
+                    &result
+                        .map_or_else(|e| e.message(), |_| "Пароль сохранён системным хранилищем."),
+                );
+            }
+            "reveal" => match vault.reveal(text("id"), text("origin")) {
+                Ok(password) => self.vault_send("lowVaultReveal", &password.as_str()),
+                Err(error) => self.vault_send("lowVaultStatus", &error.message()),
+            },
+            "delete" if msg["confirmed"] == true => {
+                let result = vault.delete(text("id"), text("origin"));
+                self.vault_rows();
+                self.vault_send(
+                    "lowVaultStatus",
+                    &result.map_or_else(|e| e.message(), |_| "Запись удалена."),
+                );
+            }
+            _ => (),
         }
     }
 
@@ -797,22 +1443,29 @@ impl Engine {
             {
                 self.restart_meter();
             }
+            #[cfg(target_os = "linux")]
+            self.linux_restart_meter();
             return;
         }
         if !self.panel {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if action == "configure" {
             if let Ok(budget) =
                 serde_json::from_value::<crate::energy::Budget>(msg["budget"].clone())
             {
                 if budget.valid() {
                     let saved = lock_store(&self.ctx.store).set_power(budget);
-                    for tab in &mut self.tabs {
-                        tab.wake();
+                    #[cfg(windows)]
+                    {
+                        for tab in &mut self.tabs {
+                            tab.wake();
+                        }
+                        self.restart_meter();
                     }
-                    self.restart_meter();
+                    #[cfg(target_os = "linux")]
+                    self.linux_restart_meter();
                     self.set_status(
                         if saved {
                             "Настройки сохранены"
@@ -833,6 +1486,8 @@ impl Engine {
             {
                 self.restart_meter();
             }
+            #[cfg(target_os = "linux")]
+            self.linux_restart_meter();
             self.resize_active();
             if let Some(view) = self.active_view() {
                 let _ = view.set_visible(true);
@@ -844,10 +1499,17 @@ impl Engine {
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        if action == "permit-linux" {
+            self.linux_permission(id, msg);
+            return;
+        }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
         if action == "pin" {
+            #[cfg(target_os = "linux")]
+            tab.linux_reset();
             #[cfg(windows)]
             tab.wake();
             tab.pinned = !tab.pinned;
@@ -925,6 +1587,11 @@ impl Engine {
         let reason = reason.or_else(|| {
             (crate::energy::playing(view) == Some(true)).then_some("Вкладка воспроизводит звук.")
         });
+        #[cfg(target_os = "linux")]
+        let reason = reason.or_else(|| {
+            (!linux_adaptive::native_safe(view))
+                .then_some("Защищено воспроизведение, звонок или состояние неизвестно.")
+        });
         if let Some(reason) = reason {
             self.set_status(reason.into());
             return;
@@ -934,12 +1601,67 @@ impl Engine {
         self.set_status("Вкладка выгружена. Выберите её для повторной загрузки.".into());
     }
 
-    fn handle_ipc(&mut self, body: &str, chrome: bool, settings: bool) -> CommandOutcome {
-        let Ok(message) = serde_json::from_str::<Value>(body) else {
+    fn handle_ipc(&mut self, body: &str, source: crate::ipc_policy::Source) -> CommandOutcome {
+        let chrome = source == crate::ipc_policy::Source::Chrome;
+        let settings = source == crate::ipc_policy::Source::Settings;
+        let ipc_limit = if settings {
+            8 * 1024 * 1024
+        } else {
+            2 * 1024 * 1024
+        };
+        if body.len() > ipc_limit {
+            return CommandOutcome::Done;
+        }
+        let Ok(mut message) = serde_json::from_str::<Value>(body) else {
             return CommandOutcome::Done;
         };
         let cmd = message.get("cmd").and_then(Value::as_str).unwrap_or("");
+        if !crate::ipc_policy::allow(source, cmd) {
+            return CommandOutcome::Done;
+        }
+        if cmd == "vault" {
+            if chrome && !self.panel {
+                self.vault_command(&message);
+            }
+            // Wipe known sensitive fields before releasing parsed IPC storage.
+            use zeroize::Zeroize;
+            for key in ["password", "username", "origin", "csv"] {
+                if let Some(Value::String(value)) = message.get_mut(key) {
+                    value.zeroize();
+                }
+            }
+            return CommandOutcome::Done;
+        }
+        if self.vault.is_some() && (!chrome || !matches!(cmd, "window" | "chrome-ready")) {
+            return CommandOutcome::Done;
+        }
         if self.panel && (!chrome || !matches!(cmd, "energy" | "window" | "chrome-ready")) {
+            return CommandOutcome::Done;
+        }
+        if matches!(cmd, "zapret-check" | "zapret-verify") {
+            if settings && !chrome {
+                self.zapret_command(cmd, &message);
+            }
+            // Do not retain local file bytes in parsed IPC storage.
+            if let Some(Value::String(value)) = message.get_mut("archive") {
+                use zeroize::Zeroize;
+                value.zeroize();
+            }
+            return CommandOutcome::Done;
+        }
+        if matches!(
+            cmd,
+            "bookmarks-import-preview" | "bookmarks-import-confirm" | "bookmarks-import-cancel"
+        ) {
+            if settings && !chrome {
+                self.bookmark_import_command(cmd, &message);
+            }
+            return CommandOutcome::Done;
+        }
+        if cmd.starts_with("css-extension-") {
+            if settings {
+                self.css_extension_command(cmd, &message);
+            }
             return CommandOutcome::Done;
         }
         let value = message
@@ -991,7 +1713,7 @@ impl Engine {
                 }
                 CommandOutcome::Done
             }
-            "open" => self.navigate_raw(&value),
+            "open" if crate::ipc_policy::trusted_link(source, &value) => self.navigate_raw(&value),
             "energy" if chrome => {
                 self.energy_command(&message);
                 self.sync_chrome();
@@ -1074,22 +1796,54 @@ impl Engine {
                 let theme = match value.as_str() {
                     "dark" => Theme::Dark,
                     "light" => Theme::Light,
+                    "custom" => Theme::Custom,
                     _ => return CommandOutcome::Done,
                 };
                 let saved = lock_store(&self.ctx.store).set_theme(theme);
-                if saved {
-                    // Only trusted internal pages are reloaded. Web content is untouched.
-                    for tab in &self.tabs {
-                        if tab.url.starts_with("low://") {
-                            if let Some(view) = &tab.view {
-                                let _ = view.load_url(&view_url(&tab.url));
-                            }
-                        }
-                    }
-                    self.set_status("[ ok ] тема сохранена".into());
-                } else {
-                    self.set_status("[ error ] не удалось сохранить тему".into());
-                }
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "set-custom-theme" if settings => {
+                let saved = serde_json::from_value::<Palette>(message["value"].clone())
+                    .ok()
+                    .is_some_and(|palette| {
+                        lock_store(&self.ctx.store).set_custom_palette(Some(palette))
+                    });
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "reset-custom-theme" if settings => {
+                let saved = lock_store(&self.ctx.store).set_custom_palette(None);
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "set-ascii-art" if settings => {
+                let saved = serde_json::from_value::<AsciiArt>(message["value"].clone())
+                    .ok()
+                    .is_some_and(|art| lock_store(&self.ctx.store).set_ascii_art(Some(art)));
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "reset-ascii-art" if settings => {
+                let saved = lock_store(&self.ctx.store).set_ascii_art(None);
+                self.appearance_result(saved);
+                CommandOutcome::Done
+            }
+            "open-profile" | "create-profile" if settings => {
+                let result = crate::profiles::launch_named(&value, cmd == "create-profile");
+                self.set_status(match result {
+                    Ok(()) => "[ ok ] запрошен запуск отдельного окна".into(),
+                    Err(error) => format!("[ error ] {error}"),
+                });
+                self.reload_internal_if_active();
+                CommandOutcome::Done
+            }
+            "open-temporary-profile" if settings => {
+                let result = crate::profiles::launch_temporary();
+                self.set_status(match result {
+                    Ok(()) => "[ ok ] запрошен запуск временного окна".into(),
+                    Err(error) => format!("[ error ] {error}"),
+                });
                 self.sync_chrome();
                 CommandOutcome::Done
             }
@@ -1155,6 +1909,23 @@ impl Engine {
         }
     }
 
+    fn appearance_result(&mut self, saved: bool) {
+        if saved {
+            // Reload trusted internal pages only; external content is untouched.
+            for tab in &self.tabs {
+                if tab.url.starts_with("low://") {
+                    if let Some(view) = &tab.view {
+                        let _ = view.load_url(&view_url(&tab.url));
+                    }
+                }
+            }
+            self.set_status("[ ok ] оформление сохранено".into());
+        } else {
+            self.set_status("[ error ] оформление отклонено или не сохранено".into());
+        }
+        self.sync_chrome();
+    }
+
     fn reload_internal_if_active(&mut self) {
         if let Some(tab) = self.active_tab() {
             if tab.url.starts_with("low://") {
@@ -1216,7 +1987,7 @@ impl Engine {
             tab.title = title;
             if let Some(view) = &tab.view {
                 let result = view.load_url(&view_url(&url));
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
                     tab.reloadable_document = if result.is_ok() { tab.document + 2 } else { 0 };
                 }
@@ -1293,7 +2064,15 @@ impl Engine {
                 let paused = tab.background.paused;
                 #[cfg(not(windows))]
                 let paused = false;
+                #[cfg(target_os = "linux")]
+                let (permitted, permittable) = (
+                    tab.linux_background.permitted_document == Some(tab.document),
+                    tab.linux_permittable(),
+                );
+                #[cfg(not(target_os = "linux"))]
+                let (permitted, permittable) = (false, false);
                 json!({
+                    "autoAllowed":permitted,"autoEligible":permittable,
                     "paused":paused,
                     "id": tab.id,
                     "title": tab.title.strip_suffix(" — LOW-BROWSER").unwrap_or(&tab.title),
@@ -1309,26 +2088,33 @@ impl Engine {
         let tab = self.active_tab();
         let url = tab.map_or("", |t| t.url.as_str());
         let title = tab.map_or("", |t| t.title.as_str());
-        let (layout, power, search, theme, bookmarked) = {
+        let (layout, power, search, theme, palette, bookmarked) = {
             let store = lock_store(&self.ctx.store);
             let settings = store.settings();
             (
                 settings.layout.normalized(),
                 settings.power,
                 settings.search.clone(),
-                settings.theme.as_str(),
+                settings.effective_theme().as_str(),
+                settings.active_palette().cloned(),
                 store.is_bookmarked(url),
             )
         };
         let status = self.status.as_deref();
+        let profile = crate::profiles::active_info();
         let state = json!({
         "power":power,
         "layout": layout,
         "theme": theme,
+        "profile": { "label":profile.label, "temporary": profile.temporary },
+        "palette": palette,
         "sizes": [NAV, STRIP, RAIL, layout.sidebar_width],
         "frameless": crate::custom_frame(),
         "panel":self.panel,
-        "meter":cfg!(windows),
+        "vaultOpen":self.vault.is_some(),
+        "vaultAvailable":self.vault_ready && !profile.temporary,
+        "meter":cfg!(any(windows,target_os="linux")),
+        "linuxEnergy":cfg!(target_os="linux"),
         "tabs": tabs,
         "active": self.active,
         "url": url,
@@ -1357,9 +2143,85 @@ pub fn title_fallback(url: &str) -> String {
 #[path = "energy_webview_test.rs"]
 mod energy_webview_test;
 
+#[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
+#[path = "bookmark_import_webview_test.rs"]
+mod bookmark_import_webview_test;
+#[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
+#[path = "vault_webview_test.rs"]
+mod vault_webview_test;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux_energy_webview_test.rs"]
+mod linux_energy_webview_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vault_ipc_is_rejected_from_site_and_settings() {
+        struct NoViews;
+        impl ChildSpawner for NoViews {
+            #[cfg(windows)]
+            fn window_action(&self, _: &str) {}
+            #[cfg(windows)]
+            fn maximized(&self) -> bool {
+                false
+            }
+            fn spawn_chrome(&mut self, _: &SpawnCtx, _: Rect) -> wry::Result<wry::WebView> {
+                unreachable!()
+            }
+            fn spawn_tab(
+                &mut self,
+                _: &SpawnCtx,
+                _: u64,
+                _: &str,
+                _: Rect,
+                _: bool,
+            ) -> wry::Result<wry::WebView> {
+                unreachable!()
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = Engine::with_store(
+            Box::new(NoViews),
+            "fixture".into(),
+            Arc::new(|_| {}),
+            Store::in_memory(),
+            root.path(),
+        );
+        engine.vault_ready = true;
+        for settings in [false, true] {
+            for action in ["open", "list", "add", "reveal", "delete"] {
+                let body=serde_json::json!({"cmd":"vault","action":action,"origin":"https://fixture.invalid","username":"synthetic-user","password":"synthetic-secret","confirmed":true}).to_string();
+                let _ = engine.handle_ipc(
+                    &body,
+                    if settings {
+                        crate::ipc_policy::Source::Settings
+                    } else {
+                        crate::ipc_policy::Source::Untrusted
+                    },
+                );
+                assert!(engine.vault.is_none());
+                assert!(engine.status.is_none());
+            }
+        }
+        let formatted = format!("{:?}", AppEvent::Chrome("synthetic-secret".into()));
+        assert!(!formatted.contains("synthetic-secret"));
+        assert!(!root.path().join("vault-index-v1.json").exists());
+        for settings in [false, true] {
+            let _ = engine.handle_ipc(
+                r#"{"cmd":"bookmarks-import-confirm","confirmed":true,"request":1,"token":"fake"}"#,
+                if settings {
+                    crate::ipc_policy::Source::Settings
+                } else {
+                    crate::ipc_policy::Source::Untrusted
+                },
+            );
+            let _=engine.handle_ipc(r#"{"cmd":"bookmarks-import-preview","request":1,"value":"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL></DL>"}"#,if settings {crate::ipc_policy::Source::Settings} else {crate::ipc_policy::Source::Untrusted});
+            assert!(engine.bookmark_import.is_none());
+            assert!(lock_store(&engine.ctx.store).bookmarks().is_empty());
+        }
+    }
     #[test]
     fn custom_sidebar_width() {
         let layout = TabLayout {

@@ -1,0 +1,29 @@
+<section aria-labelledby="zapretHeading">
+  <h2 id="zapretHeading">[ ВНЕШНИЙ ПРОЕКТ / FLOWSEAL ]</h2>
+  <p>Zapret Discord/YouTube — отдельный Windows-компонент, не часть LOW.
+     LOW может показать сведения об официальном релизе и сверить SHA-256 выбранного ZIP локально.</p>
+  <p class="muted">По умолчанию выключено. LOW не скачивает, не устанавливает, не запускает компонент,
+    не подбирает стратегии или серверы и не меняет сетевые настройки ОС.</p>
+  <p class="muted">Проверка учитывает прокси окружения и NO_PROXY; неверный прокси или прокси с учётными данными останавливает запрос.</p>
+  <label class="compact-option"><input id="zapretConsent" type="checkbox">
+    Разрешаю одну проверку метаданных через api.github.com (без передачи файлов и данных профиля)</label>
+  <div class="choices"><button id="zapretCheck" type="button" disabled>[ ПРОВЕРИТЬ РЕЛИЗ ]</button></div>
+  <p id="zapretStatus" role="status" aria-live="polite"></p>
+  <div id="zapretResult" hidden>
+    <p>Источник: <code>Flowseal/zapret-discord-youtube</code><br>
+       Стабильный неизменяемый релиз: <b id="zapretVersion"></b><br>
+       ZIP: <code id="zapretName"></code> · <span id="zapretSize"></span> байт<br>
+       SHA-256 из метаданных GitHub: <code id="zapretDigest" style="overflow-wrap:anywhere;white-space:normal"></code></p>
+    <p><a id="zapretLink" target="_blank" rel="noopener noreferrer">Официальная страница релиза ↗</a></p>
+    <p class="muted">Контрольная сумма подтверждает совпадение с опубликованными метаданными, а не независимую подпись,
+       проверку аттестации или безопасность исполнения. Компонент использует WinDivert и может требовать прав администратора;
+       LOW не получает их и не меняет параметры системы.</p>
+    <div id="zapretLocal">
+      <label for="zapretFile">Выберите уже имеющийся у вас ZIP (до 4 МиБ, только локальная сверка).</label>
+      <input id="zapretFile" type="file" accept=".zip,application/zip" disabled>
+      <button id="zapretVerify" type="button" disabled>[ СВЕРИТЬ SHA-256 ]</button>
+    </div>
+    <p id="zapretLocalLimit" class="muted" hidden>Этот ZIP превышает лимит локальной проверки в LOW (4 МиБ).</p>
+    <p id="zapretVerifyStatus" role="status" aria-live="polite"></p>
+  </div>
+</section>

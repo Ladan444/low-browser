@@ -28,7 +28,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev build-essential curl wget file
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file xvfb xauth gnome-keyring dbus-x11
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -38,9 +38,84 @@ jobs:
       - name: Check formatting
         working-directory: low-browser-rs
         run: cargo fmt --all -- --check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate local personalization
+        working-directory: low-browser-rs
+        run: node --test tools/appearance.test.cjs
       - name: Test workspace
+        id: workspace
         working-directory: low-browser-rs
         run: cargo test --workspace --locked
+      - name: Native Linux Secret Service vault
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          # Disposable runner, synthetic credentials only. A dedicated D-Bus
+          # session and temporary XDG directories avoid an existing keyring.
+          export LOW_TEST_KEYRING_DIR="$(mktemp -d)"
+          trap 'rm -rf "$LOW_TEST_KEYRING_DIR"' EXIT
+          mkdir -m 700 "$LOW_TEST_KEYRING_DIR"/{data,config,cache,runtime}
+          export XDG_DATA_HOME="$LOW_TEST_KEYRING_DIR/data"
+          export XDG_CONFIG_HOME="$LOW_TEST_KEYRING_DIR/config"
+          export XDG_CACHE_HOME="$LOW_TEST_KEYRING_DIR/cache"
+          export XDG_RUNTIME_DIR="$LOW_TEST_KEYRING_DIR/runtime"
+          dbus-run-session -- bash -euc '
+            printf %s "synthetic-ci-keyring-password" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            cargo test --locked native_vault_roundtrip -- --ignored --test-threads=1
+            xvfb-run -a cargo test --locked native_vault_ui -- --ignored --test-threads=1
+          '
+      - name: Native Windows Credential Manager vault
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: |
+          cargo test --locked native_vault_roundtrip -- --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked native_vault_ui -- --ignored --test-threads=1
+      - name: Native WebKitGTK bookmark import UI
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+      - name: Native WebView2 bookmark import UI
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+      - name: Native Linux adaptive energy
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: xvfb-run -a cargo test --locked native_linux_energy -- --ignored --test-threads=1
+      - name: Native WebKitGTK profile storage isolation
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: xvfb-run -a cargo test --locked profile_webview_isolation -- --ignored --test-threads=1
+      - name: Native WebView2 profile storage isolation
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: cargo test --locked profile_webview_isolation -- --ignored --test-threads=1
+      - name: Windows pristine WebView2 cookie and DPAPI control
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          # Synthetic data only. Do not change any policies or encryption.
+          try {
+            $inputBytes = [byte[]](9, 8, 7, 6)
+            $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($inputBytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+            $plain = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+            if ([Convert]::ToBase64String($plain) -eq [Convert]::ToBase64String($inputBytes)) { Write-Host "DPAPI CurrentUser: roundtrip passed" } else { Write-Host "DPAPI CurrentUser: incorrect roundtrip" }
+          } catch { Write-Host ("DPAPI CurrentUser failed: " + $_.Exception.GetType().Name + " " + $_.Exception.HResult) }
+          Write-Host ("WEBVIEW2_USER_DATA_FOLDER present=" + [bool]$env:WEBVIEW2_USER_DATA_FOLDER + "; WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS present=" + [bool]$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS)
+          cargo test --locked profile_webview_cookie_controls -- --ignored --test-threads=1 --nocapture
 
   build:
     name: Сборка ${{ matrix.os }}
@@ -62,7 +137,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev build-essential curl wget file
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

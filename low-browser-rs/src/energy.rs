@@ -99,10 +99,13 @@ impl Signals {
 }
 
 pub fn preview() -> String {
-    preview_for(crate::store::Theme::Dark)
+    preview_for(crate::store::Theme::Dark, None)
 }
 
-pub fn preview_for(theme: crate::store::Theme) -> String {
+pub fn preview_for(
+    theme: crate::store::Theme,
+    palette: Option<&crate::appearance::Palette>,
+) -> String {
     let idle = Signals {
         active: Some(false),
         pinned: Some(false),
@@ -142,7 +145,14 @@ pub fn preview_for(theme: crate::store::Theme) -> String {
         })
         .collect::<String>();
     include_str!("../assets/energy.html")
-        .replace("/*LOW_THEME*/", crate::assets::THEME_CSS)
+        .replace(
+            "/*LOW_THEME*/",
+            &format!(
+                "{}\n{}",
+                crate::assets::THEME_CSS,
+                palette.map(|p| p.css()).unwrap_or_default()
+            ),
+        )
         .replace(
             "data-theme=\"dark\"",
             &format!("data-theme=\"{}\"", theme.as_str()),
