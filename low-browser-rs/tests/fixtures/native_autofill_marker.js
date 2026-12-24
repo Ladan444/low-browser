@@ -37,6 +37,53 @@
         || !visibleEmpty(username) || !visibleEmpty(password)) return null;
     return {form, username, password};
   }
+  // Test-only diagnostics: no DOM values, URL, nonce, credential, or marker
+  // are returned. This reveals which exact gate disagrees on a native engine.
+  globalThis.lowMarkerDiagnostics = (origin, href) => {
+    const bool = x => Boolean(x);
+    const passwords = Array.from(document.querySelectorAll('input[type="password"]'));
+    const password = passwords.length === 1 ? passwords[0] : null;
+    const form = password?.form ?? null;
+    const usernames = form ? Array.from(form.elements).filter(e =>
+      e instanceof HTMLInputElement && ['text', 'email'].includes(e.type)) : [];
+    const username = usernames.length === 1 ? usernames[0] : null;
+    function inspect(e) {
+      if (!e) return {present:false};
+      const style = getComputedStyle(e), rect = e.getBoundingClientRect();
+      return {
+        present:true, root:e.getRootNode() === document, connected:e.isConnected,
+        enabled:!e.disabled, writable:!e.readOnly,
+        notHiddenOrInert:!e.closest('[hidden],[inert]'), empty:!e.value,
+        valueIsString:typeof e.value === 'string',
+        display:style.display !== 'none', visible:style.visibility === 'visible',
+        positiveOpacity:Number(style.opacity) > 0,
+        width:rect.width > 0, height:rect.height > 0, rects:e.getClientRects().length > 0
+      };
+    }
+    const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    return {
+      eligible:bool(candidate(origin, href)),
+      top:window === window.top, secure:bool(window.isSecureContext),
+      https:location.protocol === 'https:', originMatches:location.origin === origin,
+      urlMatches:location.href === href, complete:document.readyState === 'complete',
+      documentVisible:document.visibilityState === 'visible',
+      viewportWidth:innerWidth > 0, viewportHeight:innerHeight > 0,
+      onePassword:passwords.length === 1, form:bool(form),
+      formOwner:bool(form && form.ownerDocument === document),
+      post:bool(form && form.method === 'post'),
+      formAction:bool(form && new URL(form.action, document.baseURI).origin === origin),
+      target:bool(form && (!form.target || form.target.toLowerCase() === '_self')),
+      noBaseTarget:!document.querySelector('base[target]'),
+      noFormOverride:bool(form && !form.querySelector('[formaction],[formtarget],[formmethod]')),
+      noExternalOverride:bool(form && !Array.from(form.elements).some(e =>
+        e.hasAttribute('formaction') || e.hasAttribute('formtarget') || e.hasAttribute('formmethod'))),
+      oneUsername:usernames.length === 1,
+      usernameAutocomplete:bool(username && username.autocomplete === 'username'),
+      passwordAutocomplete:bool(password && password.autocomplete === 'current-password'),
+      getter:typeof value?.get === 'function', setter:typeof value?.set === 'function',
+      username:inspect(username), password:inspect(password)
+    };
+  };
   addEventListener('pagehide', () => { pending = null; });
   globalThis.lowMarkerProbe = (origin, href, nonce) => {
     pending = null;

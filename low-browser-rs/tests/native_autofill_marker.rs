@@ -464,6 +464,28 @@ fn fixture_origin(key: &str) -> String {
     raw
 }
 
+fn marker_diagnostics(
+    driver: &Native<'_>,
+    world: &str,
+    origin: &str,
+    href: &str,
+    stage: &str,
+    pump: Pump<'_>,
+) -> Value {
+    let args = [origin, href]
+        .map(|s| serde_json::to_string(s).unwrap())
+        .join(",");
+    let result = driver
+        .evaluate(
+            world,
+            &format!("globalThis.lowMarkerDiagnostics({args})"),
+            pump,
+        )
+        .expect("native isolated diagnostics callback");
+    eprintln!("[native synthetic marker] {stage}: {result}");
+    result
+}
+
 fn exercise(view: &WebView, pump: Pump<'_>) {
     let a = fixture_origin("LOW_NATIVE_MARKER_A");
     let b = fixture_origin("LOW_NATIVE_MARKER_B");
@@ -477,9 +499,35 @@ fn exercise(view: &WebView, pump: Pump<'_>) {
         generic_read_or_fixture_mutation(view, "typeof globalThis.lowMarkerProbe", pump),
         json!("undefined")
     );
-    generic_read_or_fixture_mutation(view,
-        "window.lowMarkerConfirm=()=>{throw Error('ordinary world')};Object.defineProperty(HTMLInputElement.prototype,'value',{set(){throw Error('ordinary setter')},configurable:true});true",
-        pump);
+    let before = marker_diagnostics(
+        &driver,
+        &world,
+        &a,
+        &href,
+        "before ordinary-world mutation",
+        pump,
+    );
+    assert_eq!(
+        before["eligible"],
+        json!(true),
+        "baseline synthetic form was rejected"
+    );
+    assert_eq!(generic_read_or_fixture_mutation(view,
+        "(()=>{const malicious=()=>{throw Error('ordinary setter')};window.lowMarkerConfirm=()=>{throw Error('ordinary world')};Object.defineProperty(HTMLInputElement.prototype,'value',{set:malicious,configurable:true});return Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set===malicious})()",
+        pump), json!(true), "fixture main-world setter was not changed");
+    let after = marker_diagnostics(
+        &driver,
+        &world,
+        &a,
+        &href,
+        "after ordinary-world mutation",
+        pump,
+    );
+    assert_eq!(
+        after["eligible"],
+        json!(true),
+        "ordinary-world mutation affected isolated candidate"
+    );
     let token = nonce();
     assert_eq!(
         marker_call(&driver, &world, "lowMarkerProbe", &a, &href, &token, pump).unwrap(),
@@ -645,6 +693,7 @@ fn native_autofill_marker_gate() {
     let mut context = wry::WebContext::new(Some(root.path().join("synthetic-profile")));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_devtools(false)
+        .with_visible(true)
         .with_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(0, 0).into(),
             size: wry::dpi::LogicalSize::new(800, 600).into(),
@@ -682,6 +731,28 @@ fn native_autofill_marker_gate() {
         window.add(&fixed);
         window.show_all();
         let view = builder.build_gtk(&fixed).unwrap();
+        use wry::WebViewExtUnix;
+        window.show_all();
+        view.set_visible(true).unwrap();
+        let native = view.webview();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            let allocation = native.allocation();
+            let ready = native.is_visible()
+                && native.is_mapped()
+                && allocation.width() > 0
+                && allocation.height() > 0;
+            if ready || Instant::now() >= deadline {
+                eprintln!("[native synthetic marker] GTK mapped={}, visible={}, positive_width={}, positive_height={}",
+                    native.is_mapped(), native.is_visible(), allocation.width() > 0, allocation.height() > 0);
+                assert!(ready, "GTK test widget did not reach actual visible layout");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         exercise(&view, &mut || {
             while gtk::events_pending() {
                 gtk::main_iteration_do(false);

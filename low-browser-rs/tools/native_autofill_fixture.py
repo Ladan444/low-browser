@@ -23,8 +23,28 @@ HTML = "<!doctype html><meta charset=utf-8><title>LOW synthetic marker fixture</
 POSTS = []
 
 
-def call(*args, **kwargs):
-    subprocess.run(args, check=True, **kwargs)
+def call(*args, timeout=45, stage="fixture subprocess", **kwargs):
+    print(f"[native marker fixture] {stage}", flush=True)
+    subprocess.run(args, check=True, timeout=timeout, stdin=subprocess.DEVNULL, **kwargs)
+
+
+def windows_root_command(stage, command, cert_der, thumb):
+    """Official LocalMachine Root provider on the elevated hosted runner.
+    Never use the CurrentUser Root GUI prompt path; no TLS-error override.
+    """
+    if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+        raise RuntimeError("machine root command is restricted to disposable Windows hosted CI")
+    env = dict(os.environ, LOW_NATIVE_TEST_CA_DER=str(cert_der),
+               LOW_NATIVE_TEST_CA_THUMB=thumb)
+    setup = r"""
+$ErrorActionPreference = 'Stop'
+$thumb = $env:LOW_NATIVE_TEST_CA_THUMB
+if ($thumb -notmatch '^[0-9A-F]{40}$') { throw 'invalid synthetic CA identity' }
+$path = Join-Path 'Cert:\LocalMachine\Root' $thumb
+"""
+    call("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", setup + command,
+         env=env, timeout=45, stage=stage)
 
 
 def openssl_path():
@@ -44,7 +64,8 @@ def cert_chain(root, name):
     serial = root / (name+".srl")
     ext = root / (name+".conf")
     ext.write_text("[leaf]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n", encoding="ascii")
-    opts = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    opts = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 25,
+            "stage": "create synthetic TLS certificate"}
     call(exe, "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
          "-subj", "/CN=LOW ephemeral marker CA "+uuid.uuid4().hex,
          "-addext", "basicConstraints=critical,CA:TRUE", "-addext",
@@ -62,22 +83,55 @@ def trust(ca):
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("refusing to alter trust outside disposable GitHub-hosted CI")
     if sys.platform == "win32":
-        # Precisely remove this random certificate by its SHA-1 store identity.
-        thumb = hashlib.sha1(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest().upper()
+        # GitHub-hosted Windows VMs run as Administrator with UAC disabled.
+        # CurrentUser Root can invoke a desktop trust prompt; use the documented
+        # LocalMachine Root provider only on this disposable hosted environment.
+        # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+        # https://learn.microsoft.com/en-us/powershell/module/pki/import-certificate
+        der = ssl.PEM_cert_to_DER_cert(ca.read_text())
+        cert_der = ca.with_suffix(".cer")
+        cert_der.write_bytes(der)
+        thumb = hashlib.sha1(der).hexdigest().upper()  # Windows store identity, not TLS verification.
+        # A pre-existing certificate must never be removed, even on a CI VM.
+        windows_root_command("Windows machine root preflight", r"""
+$principal = [Security.Principal.WindowsPrincipal]::new(
+    [Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'hosted Windows runner is not elevated'
+}
+if (Test-Path -LiteralPath $path) { throw 'synthetic CA unexpectedly already exists' }
+""", cert_der, thumb)
         try:
-            call("certutil.exe", "-user", "-f", "-addstore", "Root", str(ca))
+            windows_root_command("Windows machine root import and verify", r"""
+$imported = @(Import-Certificate -FilePath $env:LOW_NATIVE_TEST_CA_DER -CertStoreLocation 'Cert:\LocalMachine\Root')
+if ($imported.Count -ne 1 -or $imported[0].Thumbprint -ne $thumb) {
+    throw 'certificate import identity mismatch'
+}
+$stored = Get-Item -LiteralPath $path
+if ($stored.Thumbprint -ne $thumb) { throw 'certificate store identity mismatch' }
+Write-Host 'synthetic CA installed and exact identity verified'
+""", cert_der, thumb)
             yield
         finally:
-            call("certutil.exe", "-user", "-delstore", "Root", thumb)
+            # Also remove a partially imported CA if import throws or times out.
+            windows_root_command("Windows machine root exact cleanup", r"""
+if (Test-Path -LiteralPath $path) {
+    $stored = Get-Item -LiteralPath $path
+    if ($stored.Thumbprint -ne $thumb) { throw 'refusing nonmatching certificate removal' }
+    Remove-Item -LiteralPath $path -Force
+}
+if (Test-Path -LiteralPath $path) { throw 'synthetic CA still exists after cleanup' }
+Write-Host 'synthetic CA removal verified'
+""", cert_der, thumb)
     elif sys.platform == "linux":
         path = "/usr/local/share/ca-certificates/low-native-autofill-"+uuid.uuid4().hex+".crt"
         try:
-            call("sudo", "install", "-m", "0644", str(ca), path)
-            call("sudo", "update-ca-certificates")
+            call("sudo", "-n", "install", "-m", "0644", str(ca), path, stage="Linux CA import")
+            call("sudo", "-n", "update-ca-certificates", timeout=90, stage="Linux trust refresh")
             yield
         finally:
-            call("sudo", "rm", "-f", path)
-            call("sudo", "update-ca-certificates", "--fresh")
+            call("sudo", "-n", "rm", "-f", path, stage="Linux exact CA cleanup")
+            call("sudo", "-n", "update-ca-certificates", "--fresh", timeout=90, stage="Linux trust cleanup refresh")
     else:
         raise RuntimeError("unsupported native runner")
 
@@ -145,7 +199,7 @@ def main():
                    "--", "--ignored", "--test-threads=1", "--nocapture"]
             if sys.platform == "linux":
                 cmd = ["xvfb-run", "-a"] + cmd
-            call(*cmd, env=env)
+            call(*cmd, env=env, timeout=420, stage="run native isolated marker test")
             if POSTS:
                 raise AssertionError("marker test submitted a form")
 
