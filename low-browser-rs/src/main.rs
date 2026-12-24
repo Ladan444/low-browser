@@ -34,7 +34,10 @@ mod store;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
 mod vault;
+mod vault_access;
 mod vault_native;
+#[cfg(test)]
+mod vault_selection;
 #[cfg(windows)]
 mod windows_shutdown;
 mod zapret_info;

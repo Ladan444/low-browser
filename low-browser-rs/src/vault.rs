@@ -19,6 +19,7 @@ const MAX_SECRET: usize = 2400; // fits the Windows generic credential blob.
 pub enum VaultError {
     Unsupported,
     Unavailable,
+    Busy,
     Missing,
     Invalid,
     Foreign,
@@ -33,6 +34,7 @@ impl VaultError {
         match self {
             Self::Unsupported => "Хранилище недоступно для этого профиля или ОС.",
             Self::Unavailable => "Системное хранилище недоступно или заблокировано. Открытый файл не используется.",
+            Self::Busy => "Хранилище занято другой операцией. Попробуйте ещё раз.",
             Self::Missing => "Запись не найдена.",
             Self::Invalid => "Некорректный адрес либо слишком длинные данные.",
             Self::Foreign => "Запись не принадлежит этому профилю или адресу.",
@@ -169,6 +171,43 @@ pub fn normalize_origin(value: &str) -> VResult<String> {
     Ok(origin)
 }
 
+/// More restrictive than the manual vault: only absolute HTTPS web origins
+/// may ever be autofilled. Preserve the URL library's effective-port and
+/// canonical-host semantics; never match a host suffix or ignore a port.
+fn normalize_autofill_origin(value: &str) -> VResult<String> {
+    if value.len() > 1024
+        || value.trim() != value
+        || value.chars().any(|c| c.is_control())
+        || value.contains('\\')
+        || !value
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        return Err(VaultError::Invalid);
+    }
+    // Reject even empty explicit userinfo ("https://@host"), which URL
+    // canonicalization can discard. An @ in the path is harmless.
+    let authority = value[8..].split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(VaultError::Invalid);
+    }
+    let url = url::Url::parse(value).map_err(|_| VaultError::Invalid)?;
+    let host = url.host_str().ok_or(VaultError::Invalid)?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || host == "low"
+        || host.starts_with("low.")
+    {
+        return Err(VaultError::Invalid);
+    }
+    let origin = url.origin().ascii_serialization();
+    if origin == "null" || origin.len() > 512 {
+        return Err(VaultError::Invalid);
+    }
+    Ok(origin)
+}
+
 // No Debug implementation for secret-bearing objects.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -203,6 +242,30 @@ impl Drop for Item {
         self.origin.zeroize();
         self.username.zeroize();
     }
+}
+
+/// Account selection metadata for one exact HTTPS origin. Usernames are
+/// sensitive; no generic serialization, Debug, cloning or password field.
+pub(crate) struct AutofillSuggestion {
+    pub(crate) id: String,
+    pub(crate) username: Zeroizing<String>,
+}
+
+/// Single-use, in-process credential obtained only for a bound HTTPS origin.
+/// Keep out of logs, state files, generic IPC, and ordinary page scripts.
+/// Consumers must separately verify native origin, document and explicit consent.
+pub(crate) struct AutofillCredential {
+    pub(crate) username: Zeroizing<String>,
+    pub(crate) password: Zeroizing<String>,
+}
+
+fn validate_autofill_record(record: &Record) -> VResult<()> {
+    // The existing writer enforces these limits. Refuse inconsistent or
+    // malformed legacy/tampered data even if its binding fields are intact.
+    if record.username.len() > 512 || record.password.is_empty() || record.password.len() > 1024 {
+        return Err(VaultError::Corrupt);
+    }
+    Ok(())
 }
 
 pub struct Vault {
@@ -281,6 +344,61 @@ impl Vault {
             }
         }
         Ok(rows)
+    }
+
+    /// Read only available accounts belonging to this profile's exact HTTPS
+    /// origin. Missing OS records are omitted; other failures invalidate the
+    /// entire lookup. No index write, no credentials returned or cached.
+    /// This is not permission to insert data into a page.
+    pub(crate) fn suggestions_for_origin(
+        &self,
+        expected_origin: &str,
+    ) -> VResult<Vec<AutofillSuggestion>> {
+        let origin = normalize_autofill_origin(expected_origin)?;
+        let mut suggestions = Vec::new();
+        if self.index.ids.is_empty() {
+            // An empty index does not prove that the OS store is still
+            // available; check it without creating or changing any record.
+            let probe = random_id()?;
+            if self.backend.get(&self.index.namespace, &probe)?.is_some() {
+                return Err(VaultError::Unavailable);
+            }
+        }
+        for id in &self.index.ids {
+            match self.record(id) {
+                Ok(mut record) if record.origin == origin => {
+                    validate_autofill_record(&record)?;
+                    suggestions.push(AutofillSuggestion {
+                        id: id.clone(),
+                        username: Zeroizing::new(std::mem::take(&mut record.username)),
+                    });
+                }
+                Ok(_) | Err(VaultError::Missing) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(suggestions)
+    }
+
+    /// Re-read a specific account after explicit selection; do not rely on
+    /// suggestion freshness. record() binds the opaque ID to the profile,
+    /// namespace and canonical stored origin. An independent native document
+    /// binding is still mandatory at the point of use.
+    pub(crate) fn credential_for_autofill(
+        &self,
+        id: &str,
+        expected_origin: &str,
+    ) -> VResult<AutofillCredential> {
+        let origin = normalize_autofill_origin(expected_origin)?;
+        let mut record = self.record(id)?;
+        if record.origin != origin {
+            return Err(VaultError::Foreign);
+        }
+        validate_autofill_record(&record)?;
+        Ok(AutofillCredential {
+            username: Zeroizing::new(std::mem::take(&mut record.username)),
+            password: Zeroizing::new(std::mem::take(&mut record.password)),
+        })
     }
 
     pub fn remaining(&self) -> usize {
@@ -527,6 +645,221 @@ mod tests {
         reopened.delete(&id, "https://example.test").unwrap();
         assert!(reopened.list().unwrap().is_empty());
         assert!(backend.values.borrow().is_empty());
+    }
+
+    #[test]
+    fn autofill_suggestions_match_only_available_accounts_on_exact_https_origin() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Fake::default();
+        let mut vault = Vault::open(root.path(), "work", false, Box::new(backend.clone())).unwrap();
+        let one = vault
+            .add("https://example.test/a", "fixture-one", "synthetic-one")
+            .unwrap();
+        let two = vault
+            .add("HTTPS://EXAMPLE.TEST:443/b", "fixture-two", "synthetic-two")
+            .unwrap();
+        let port = vault
+            .add(
+                "https://example.test:444/",
+                "fixture-port",
+                "synthetic-port",
+            )
+            .unwrap();
+        let other = vault
+            .add(
+                "https://login.example.test/",
+                "fixture-other",
+                "synthetic-other",
+            )
+            .unwrap();
+        let http = vault
+            .add("http://example.test/", "fixture-http", "synthetic-http")
+            .unwrap();
+        let low = vault
+            .add("https://low.settings/", "fixture-low", "synthetic-low")
+            .unwrap();
+        let before = fs::read(root.path().join(INDEX)).unwrap();
+
+        let suggestions = vault
+            .suggestions_for_origin("https://EXAMPLE.test:443/c@path?next=@fixture")
+            .unwrap();
+        assert_eq!(suggestions.len(), 2);
+        assert!(suggestions
+            .iter()
+            .any(|s| s.id == one && s.username.as_str() == "fixture-one"));
+        assert!(suggestions
+            .iter()
+            .any(|s| s.id == two && s.username.as_str() == "fixture-two"));
+        let selected = vault
+            .credential_for_autofill(&two, "https://example.test:443/new")
+            .unwrap();
+        assert!(
+            selected.username.as_str() == "fixture-two"
+                && selected.password.as_str() == "synthetic-two"
+        );
+        let port_accounts = vault
+            .suggestions_for_origin("https://example.test:444/path")
+            .unwrap();
+        assert!(port_accounts.len() == 1 && port_accounts[0].id == port);
+        let other_accounts = vault
+            .suggestions_for_origin("https://login.example.test/else")
+            .unwrap();
+        assert!(other_accounts.len() == 1 && other_accounts[0].id == other);
+        assert!(vault
+            .suggestions_for_origin("https://example.test.evil.test/")
+            .unwrap()
+            .is_empty());
+        for wrong in [
+            "https://example.test:444",
+            "https://login.example.test",
+            "https://example.test.evil.test",
+        ] {
+            assert_eq!(
+                vault.credential_for_autofill(&one, wrong).err(),
+                Some(VaultError::Foreign)
+            );
+        }
+        // Manual vault behavior is unchanged; never offer HTTP/low.* via autofill.
+        assert!(vault.reveal(&http, "http://example.test").is_ok());
+        assert!(vault.reveal(&low, "https://low.settings").is_ok());
+        assert_eq!(
+            vault
+                .credential_for_autofill(&http, "https://example.test")
+                .err(),
+            Some(VaultError::Foreign)
+        );
+        for invalid in [
+            "http://example.test",
+            "low://settings",
+            "https://low.settings",
+            "https://LOW.settings:8443/path",
+            "https://low",
+            "https://low./",
+            "file:///tmp/test",
+            "data:text/html,test",
+            "https:example.test",
+            "https:///example.test",
+            "https://",
+            "https://user@example.test",
+            "https://user:pass@example.test",
+            "https://@example.test",
+            "https://:pass@example.test",
+            "https://example.test\\@evil.test",
+            " https://example.test",
+            "https://example.test/\n",
+        ] {
+            assert_eq!(
+                vault.suggestions_for_origin(invalid).err(),
+                Some(VaultError::Invalid)
+            );
+            assert_eq!(
+                vault.credential_for_autofill(&one, invalid).err(),
+                Some(VaultError::Invalid)
+            );
+        }
+        backend.delete(&vault.index.namespace, &one).unwrap();
+        let available = vault
+            .suggestions_for_origin("https://example.test")
+            .unwrap();
+        assert!(available.len() == 1 && available[0].id == two);
+        assert_eq!(
+            vault
+                .credential_for_autofill(&one, "https://example.test")
+                .err(),
+            Some(VaultError::Missing)
+        );
+        assert_eq!(fs::read(root.path().join(INDEX)).unwrap(), before);
+        assert!(!String::from_utf8_lossy(&before).contains("synthetic-"));
+        assert!(!String::from_utf8_lossy(&before).contains("fixture-"));
+    }
+
+    #[test]
+    fn autofill_rejects_foreign_profile_corrupt_binding_and_unavailable_store() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let backend = Fake::default();
+        assert_eq!(
+            Vault::open(a.path(), "temporary", true, Box::new(backend.clone())).err(),
+            Some(VaultError::Unsupported)
+        );
+        let mut work = Vault::open(a.path(), "work", false, Box::new(backend.clone())).unwrap();
+        let empty = Vault::open(b.path(), "home", false, Box::new(backend.clone())).unwrap();
+        let id = work
+            .add("https://example.test", "fixture-user", "synthetic-password")
+            .unwrap();
+        assert_eq!(
+            empty
+                .credential_for_autofill(&id, "https://example.test")
+                .err(),
+            Some(VaultError::Missing)
+        );
+        assert!(empty
+            .suggestions_for_origin("https://example.test")
+            .unwrap()
+            .is_empty());
+        backend.fail.set(true);
+        assert_eq!(
+            empty.suggestions_for_origin("https://example.test").err(),
+            Some(VaultError::Unavailable)
+        );
+        assert_eq!(
+            work.suggestions_for_origin("https://example.test").err(),
+            Some(VaultError::Unavailable)
+        );
+        assert_eq!(
+            work.credential_for_autofill(&id, "https://example.test")
+                .err(),
+            Some(VaultError::Unavailable)
+        );
+        backend.fail.set(false);
+        drop(empty);
+        fs::copy(a.path().join(INDEX), b.path().join(INDEX)).unwrap();
+        let foreign = Vault::open(b.path(), "home", false, Box::new(backend.clone())).unwrap();
+        assert_eq!(
+            foreign.suggestions_for_origin("https://example.test").err(),
+            Some(VaultError::Foreign)
+        );
+        assert_eq!(
+            foreign
+                .credential_for_autofill(&id, "https://example.test")
+                .err(),
+            Some(VaultError::Foreign)
+        );
+
+        let key = (work.index.namespace.clone(), id.clone());
+        let original = backend.values.borrow().get(&key).unwrap().clone();
+        for field in ["namespace", "id", "profile", "origin"] {
+            let mut corrupted: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            corrupted[field] = serde_json::json!("wrong-binding");
+            backend
+                .values
+                .borrow_mut()
+                .insert(key.clone(), serde_json::to_vec(&corrupted).unwrap());
+            assert_eq!(
+                work.suggestions_for_origin("https://example.test").err(),
+                Some(VaultError::Foreign)
+            );
+            assert_eq!(
+                work.credential_for_autofill(&id, "https://example.test")
+                    .err(),
+                Some(VaultError::Foreign)
+            );
+        }
+        let mut corrupted: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        corrupted["password"] = serde_json::json!("");
+        backend
+            .values
+            .borrow_mut()
+            .insert(key, serde_json::to_vec(&corrupted).unwrap());
+        assert_eq!(
+            work.suggestions_for_origin("https://example.test").err(),
+            Some(VaultError::Corrupt)
+        );
+        assert_eq!(
+            work.credential_for_autofill(&id, "https://example.test")
+                .err(),
+            Some(VaultError::Corrupt)
+        );
     }
 
     #[test]

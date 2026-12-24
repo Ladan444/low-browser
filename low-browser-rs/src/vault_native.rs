@@ -139,15 +139,22 @@ mod windows_store {
     }
 }
 
-pub fn open() -> Result<Vault, VaultError> {
+/// Native access requires the app-owned exclusive profile lease. No
+/// separate global active-info/path snapshots, and no caller-supplied path.
+pub(crate) fn open_bound(lease: &crate::vault_access::Lease) -> Result<Vault, VaultError> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let info = crate::profiles::active_info();
-        let dir = crate::profiles::active_dir().ok_or(VaultError::Unsupported)?;
-        Vault::open(&dir, &info.id, info.temporary, Box::new(Native))
+        let binding = lease.profile();
+        if !binding.is_current() {
+            return Err(VaultError::Foreign);
+        }
+        Vault::open(binding.directory(), binding.id(), false, Box::new(Native))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
-    Err(VaultError::Unsupported)
+    {
+        let _ = lease;
+        Err(VaultError::Unsupported)
+    }
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]

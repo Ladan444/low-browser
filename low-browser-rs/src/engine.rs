@@ -149,7 +149,8 @@ pub struct Engine {
     active: u64,
     next_tab_id: u64,
     panel: bool,
-    vault: Option<crate::vault::Vault>,
+    vault: Option<crate::vault_access::ManualVault>,
+    vault_access: crate::vault_access::Access,
     vault_ready: bool,
     password_import: Option<PendingPasswordImport>,
     bookmark_import: Option<PendingBookmarkImport>,
@@ -492,6 +493,7 @@ impl Engine {
             next_tab_id: 1,
             panel: false,
             vault: None,
+            vault_access: Default::default(),
             vault_ready: false,
             password_import: None,
             bookmark_import: None,
@@ -1393,7 +1395,7 @@ impl Engine {
             if !self.vault_ready {
                 return;
             }
-            match crate::vault_native::open() {
+            match crate::vault_access::ManualVault::open(&self.vault_access) {
                 Ok(vault) => {
                     self.vault = Some(vault);
                     if let Some(view) = self.active_view() {
