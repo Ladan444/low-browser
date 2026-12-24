@@ -1,0 +1,16 @@
+<section id="asciiEditor" aria-labelledby="asciiTitle">
+  <h2 id="asciiTitle">СВОЯ ASCII-ГРАФИКА</h2>
+  <p class="muted">Загрузите изображение вместо портала на домашней странице. Обработка целиком локальная; исходный файл не сохраняется. PNG, JPG, WEBP, GIF (кадр), BMP, до 8 МиБ.</p>
+  <label class="file-label">Выбрать изображение <input id="asciiFile" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif,image/bmp"></label>
+  <div class="ascii-controls">
+    <label>Детализация <output id="asciiColumnsVal">69</output><input id="asciiColumns" type="range" min="12" max="96" value="69"></label>
+    <label>Контраст <output id="asciiContrastVal">1.0</output><input id="asciiContrast" type="range" min="5" max="20" value="10"></label>
+    <label class="compact-option"><input id="asciiInvert" type="checkbox"> Инверсия</label>
+  </div>
+  <figure class="ascii-field editor-ascii">
+    <pre id="asciiPreview" class="ascii-portal" aria-hidden="true"></pre>
+    <figcaption><span>LOW / ASCII FIELD</span><span id="asciiSize">Портал по умолчанию</span></figcaption>
+  </figure>
+  <p id="asciiStatus" aria-live="polite">Чтобы создать свою графику, выберите файл.</p>
+  <div class="choices"><button type="button" id="asciiSave" disabled>Сохранить на главной</button><button type="button" id="asciiExport" disabled>Экспорт .txt</button><button type="button" id="asciiReset">Вернуть портал</button></div>
+</section>

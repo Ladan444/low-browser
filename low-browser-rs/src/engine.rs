@@ -24,6 +24,7 @@ mod linux_adaptive;
 const NAV: f64 = 52.;
 const STRIP: f64 = 44.;
 const RAIL: f64 = 56.;
+const BOOKMARK_BAR: f64 = 34.;
 
 /// Контекст, общий для всех webview.
 #[derive(Clone)]
@@ -82,6 +83,7 @@ struct TabView {
     // A replacement WebView must never inherit callbacks queued by its predecessor.
     instance: u64,
     document: u64,
+    home_motion: Option<(u64, bool)>,
     // Expected Started + Finished sequence for an explicit GET issued by LOW.
     // A later in-page navigation may be a POST and is only eligible for suspension.
     #[cfg(any(windows, target_os = "linux"))]
@@ -233,7 +235,8 @@ fn inset_frame(bounds: Rect, edge: Edge) -> Rect {
     rect(p.x + l, p.y, s.width - l - r, s.height - b)
 }
 
-fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
+fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool, bookmark_bar: bool) -> Rect {
+    let nav = NAV + if bookmark_bar { BOOKMARK_BAR } else { 0. };
     match layout.edge {
         Edge::Left | Edge::Right => {
             let width = if layout.compact && !expanded {
@@ -243,13 +246,13 @@ fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
             };
             rect(
                 if layout.edge == Edge::Left { width } else { 0. },
-                NAV,
+                nav,
                 w - width,
-                h - NAV,
+                h - nav,
             )
         }
-        Edge::Top => rect(0., NAV + STRIP, w, h - NAV - STRIP),
-        Edge::Bottom => rect(0., NAV, w, h - NAV - STRIP),
+        Edge::Top => rect(0., nav + STRIP, w, h - nav - STRIP),
+        Edge::Bottom => rect(0., nav, w, h - nav - STRIP),
     }
 }
 
@@ -387,7 +390,10 @@ pub fn build_tab_builder<'a>(
                     .status(200)
                     .header("content-type", "text/html; charset=utf-8")
                     .header("cache-control", "no-store")
-                    .header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                    .header(
+                        "content-security-policy",
+                        pages::content_security_policy(&url),
+                    )
                     .body(body)
                     .unwrap_or_else(|_| {
                         http::Response::builder()
@@ -567,6 +573,7 @@ impl Engine {
             clipped: self.expanded,
             instance: id,
             document: 0,
+            home_motion: None,
             #[cfg(any(windows, target_os = "linux"))]
             reloadable_document: 2,
             loading: true,
@@ -603,8 +610,14 @@ impl Engine {
         lock_store(&self.ctx.store).settings().layout.normalized()
     }
     fn page_bounds(&self, w: f64, h: f64) -> Rect {
-        let layout = self.tab_layout();
-        let result = content_bounds(w, h, layout, self.expanded && !cfg!(windows));
+        let (layout, bookmark_bar) = {
+            let store = lock_store(&self.ctx.store);
+            (
+                store.settings().layout.normalized(),
+                store.settings().bookmark_bar,
+            )
+        };
+        let result = content_bounds(w, h, layout, self.expanded && !cfg!(windows), bookmark_bar);
         #[cfg(windows)]
         if crate::custom_frame() && !self.spawner.maximized() {
             return inset_frame(result, layout.edge);
@@ -723,6 +736,7 @@ impl Engine {
             return false;
         };
         tab.instance = instance;
+        tab.home_motion = None;
         #[cfg(any(windows, target_os = "linux"))]
         {
             tab.reloadable_document = tab.document + 2;
@@ -769,13 +783,18 @@ impl Engine {
             let _=view.evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
             let _ = view.focus();
         }
+        // The fast selection path otherwise skips the full chrome snapshot.
+        self.sync_player_state();
         if !live || self.panel || previous == id || !self.sync_selection(previous, index) {
             self.sync_chrome();
+        } else {
+            self.sync_home_clock();
         }
     }
 
     // The full snapshot remains authoritative on startup, restore and IPC recovery.
     fn sync_selection(&mut self, previous: u64, index: usize) -> bool {
+        self.sync_home_motion();
         let Some(chrome) = &self.chrome else {
             return false;
         };
@@ -1403,6 +1422,43 @@ impl Engine {
             self.sync_chrome();
             return;
         }
+        if action == "generate" {
+            if self.vault.is_none() || !self.vault_ready || msg["confirmed"] != true {
+                return;
+            }
+            let Some(request) = msg["request"]
+                .as_u64()
+                .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+            else {
+                return;
+            };
+            // Only borrow the zeroizing secret for serialization. Do not copy
+            // it into a JSON Value, state, status, storage or an ordinary page.
+            #[derive(serde::Serialize)]
+            struct Reply<'a> {
+                request: u64,
+                secret: Option<&'a str>,
+                error: Option<&'a str>,
+            }
+            let generated = serde_json::from_value::<crate::password_generator::Options>(
+                msg["options"].clone(),
+            )
+            .map_err(|_| crate::password_generator::Error::InvalidOptions)
+            .and_then(|options| crate::password_generator::generate(&options));
+            let (secret, error) = match &generated {
+                Ok(secret) => (Some(secret.as_str()), None),
+                Err(error) => (None, Some(error.message())),
+            };
+            self.vault_send(
+                "lowVaultGenerated",
+                &Reply {
+                    request,
+                    secret,
+                    error,
+                },
+            );
+            return;
+        }
         let Some(vault) = &mut self.vault else { return };
         let text = |key: &str| msg[key].as_str().unwrap_or_default();
         match action {
@@ -1664,6 +1720,59 @@ impl Engine {
             }
             return CommandOutcome::Done;
         }
+        if matches!(
+            cmd,
+            "set-home-background-color"
+                | "set-home-background-image"
+                | "reset-home-background"
+                | "set-home-animation"
+                | "reset-home-animation"
+        ) {
+            if settings
+                && !chrome
+                && self.active_settings_document().is_some()
+                && message["confirmed"] == true
+            {
+                let value = message["value"].as_str().unwrap_or("");
+                let saved = match cmd {
+                    "set-home-background-color" => {
+                        crate::home_media::HomeBackdrop::from_color(value).map(|backdrop| {
+                            lock_store(&self.ctx.store).set_home_backdrop(Some(backdrop))
+                        })
+                    }
+                    "set-home-background-image" => {
+                        crate::home_media::HomeBackdrop::from_image(value).map(|backdrop| {
+                            lock_store(&self.ctx.store).set_home_backdrop(Some(backdrop))
+                        })
+                    }
+                    "reset-home-background" => {
+                        Ok(lock_store(&self.ctx.store).set_home_backdrop(None))
+                    }
+                    "set-home-animation" => {
+                        crate::home_media::HomeAnimation::from_gif(value).map(|animation| {
+                            lock_store(&self.ctx.store).set_home_animation(Some(animation))
+                        })
+                    }
+                    "reset-home-animation" => {
+                        Ok(lock_store(&self.ctx.store).set_home_animation(None))
+                    }
+                    _ => unreachable!(),
+                };
+                match saved {
+                    Ok(saved) => self.appearance_result(saved),
+                    Err(error) => {
+                        self.set_status(format!("[ error ] {error}"));
+                        self.sync_chrome();
+                    }
+                }
+            }
+            // Original source bytes are not retained in parsed IPC storage.
+            if let Some(Value::String(value)) = message.get_mut("value") {
+                use zeroize::Zeroize;
+                value.zeroize();
+            }
+            return CommandOutcome::Done;
+        }
         let value = message
             .get("value")
             .and_then(Value::as_str)
@@ -1714,6 +1823,94 @@ impl Engine {
                 CommandOutcome::Done
             }
             "open" if crate::ipc_policy::trusted_link(source, &value) => self.navigate_raw(&value),
+            "open-bookmark-bar" if chrome => {
+                // Only an actual visible current-profile entry can navigate;
+                // do not pass arbitrary legacy strings to the search resolver.
+                let valid = lock_store(&self.ctx.store)
+                    .bookmark_bar_links()
+                    .iter()
+                    .any(|b| b.url == value);
+                if valid {
+                    self.navigate_url(value);
+                }
+                CommandOutcome::Done
+            }
+            "set-home-clock" if settings && self.active_settings_document().is_some() => {
+                let Some(enabled) = message["value"].as_bool() else {
+                    return CommandOutcome::Done;
+                };
+                let saved = lock_store(&self.ctx.store).set_home_clock(enabled);
+                let current = lock_store(&self.ctx.store).settings().home_clock;
+                for tab in &self.tabs {
+                    let Some(view) = &tab.view else { continue };
+                    let source = view
+                        .url()
+                        .ok()
+                        .map(|u| crate::ipc_policy::page_source(&u, cfg!(windows)));
+                    if saved
+                        && tab.url == "low://home"
+                        && source == Some(crate::ipc_policy::Source::Home)
+                    {
+                        // Stop any previous instance before replacing this exact internal page.
+                        let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+                        let action = if current {
+                            "window.lowHomeClockPolicy?.(false,true)"
+                        } else {
+                            "window.lowHomeClockPolicy?.(false,true);document.getElementById('home-clock')?.setAttribute('hidden','')"
+                        };
+                        let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/'){{{action}}}"));
+                        let _ = view.load_url(&view_url("low://home"));
+                    } else if tab.url == "low://settings"
+                        && source == Some(crate::ipc_policy::Source::Settings)
+                    {
+                        let expected = serde_json::to_string(&view_url("low://settings")).unwrap();
+                        let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/')window.lowHomeClockSetting?.({current})"));
+                    }
+                }
+                self.set_status(
+                    if saved {
+                        "[ ok ] виджет часов сохранён"
+                    } else {
+                        "[ error ] виджет часов не сохранён"
+                    }
+                    .into(),
+                );
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
+            "set-bookmark-bar" if settings && self.active_settings_document().is_some() => {
+                let Some(enabled) = message["value"].as_bool() else {
+                    return CommandOutcome::Done;
+                };
+                let saved = lock_store(&self.ctx.store).set_bookmark_bar(enabled);
+                self.resize_active();
+                self.set_status(
+                    if saved {
+                        "[ ok ] панель закладок сохранена"
+                    } else {
+                        "[ error ] панель закладок не сохранена"
+                    }
+                    .into(),
+                );
+                self.sync_chrome();
+                let current = lock_store(&self.ctx.store).settings().bookmark_bar;
+                for view in self
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.url == "low://settings")
+                    .filter_map(|tab| tab.view.as_ref())
+                    .filter(|view| {
+                        view.url().ok().is_some_and(|url| {
+                            crate::ipc_policy::page_source(&url, cfg!(windows))
+                                == crate::ipc_policy::Source::Settings
+                        })
+                    })
+                {
+                    let _ = view.evaluate_script(&format!("window.lowBookmarkBar?.({current})"));
+                }
+                CommandOutcome::Done
+            }
+
             "energy" if chrome => {
                 self.energy_command(&message);
                 self.sync_chrome();
@@ -1913,7 +2110,7 @@ impl Engine {
         if saved {
             // Reload trusted internal pages only; external content is untouched.
             for tab in &self.tabs {
-                if tab.url.starts_with("low://") {
+                if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                     if let Some(view) = &tab.view {
                         let _ = view.load_url(&view_url(&tab.url));
                     }
@@ -1928,7 +2125,7 @@ impl Engine {
 
     fn reload_internal_if_active(&mut self) {
         if let Some(tab) = self.active_tab() {
-            if tab.url.starts_with("low://") {
+            if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                 let url = tab.url.clone();
                 if let Some(view) = &tab.view {
                     let _ = view.load_url(&view_url(&url));
@@ -2005,7 +2202,8 @@ impl Engine {
         let cmd = parts.next().unwrap_or("").trim().to_ascii_lowercase();
         let arg = parts.next().unwrap_or("").trim().to_string();
         match cmd.as_str() {
-            "home" | "about" | "help" | "keys" | "settings" | "bookmarks" | "history" => {
+            "home" | "about" | "help" | "keys" | "settings" | "bookmarks" | "history"
+            | "player" => {
                 self.navigate_url(format!("low://{cmd}"));
             }
             "save" => self.toggle_active_bookmark(),
@@ -2055,7 +2253,129 @@ impl Engine {
         }
     }
 
+    /// Native tab visibility, user budget and the validated palette update the
+    /// local player's drawing policy only. They never pause or restart media.
+    fn sync_player_state(&self) {
+        if !self.tabs.iter().any(|tab| pages::is_player_url(&tab.url)) {
+            return;
+        }
+        let (potato, theme, palette) = {
+            let store = lock_store(&self.ctx.store);
+            let settings = store.settings();
+            (
+                settings.power.mode == crate::energy::Mode::Potato,
+                settings.effective_theme().as_str(),
+                settings
+                    .active_palette()
+                    .map(|palette| palette.css())
+                    .unwrap_or_default(),
+            )
+        };
+        let expected = serde_json::to_string(&view_url("low://player")).unwrap();
+        for tab in self
+            .tabs
+            .iter()
+            .filter(|tab| pages::is_player_url(&tab.url))
+        {
+            if let Some(view) = &tab.view {
+                if !view.url().is_ok_and(|url| pages::is_player_url(&url)) {
+                    continue;
+                }
+                let state = json!({
+                    "visible": tab.id == self.active && !self.panel && self.vault.is_none(),
+                    "potato": potato, "theme": theme, "palette": palette,
+                });
+                // Recheck the JS document as navigation may race evaluation.
+                let _ = view.evaluate_script(&format!(
+                    "if(location.href==={expected}||location.href==={expected}+'/')window.lowPlayerState?.({state})"
+                ));
+            }
+        }
+    }
+
+    fn sync_home_clock(&self) {
+        let (enabled, potato) = {
+            let store = lock_store(&self.ctx.store);
+            let settings = store.settings();
+            (
+                settings.home_clock,
+                settings.power.mode == crate::energy::Mode::Potato,
+            )
+        };
+        if !enabled {
+            return;
+        }
+        for tab in self
+            .tabs
+            .iter()
+            .filter(|tab| tab.url == "low://home" && !tab.loading)
+        {
+            let Some(view) = &tab.view else { continue };
+            if !view.url().ok().is_some_and(|url| {
+                crate::ipc_policy::page_source(&url, cfg!(windows))
+                    == crate::ipc_policy::Source::Home
+            }) {
+                continue;
+            }
+            let active = tab.id == self.active && !self.panel && self.vault.is_none();
+            let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+            let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/')window.lowHomeClockPolicy?.({active},{potato})"));
+        }
+    }
+
+    fn sync_home_motion(&mut self) {
+        let (has_animation, permitted) = {
+            let store = lock_store(&self.ctx.store);
+            let configured = store.settings().home_animation.is_some();
+            (
+                configured,
+                configured
+                    && store.settings().power.mode != crate::energy::Mode::Potato
+                    && !self.panel
+                    && self.vault.is_none(),
+            )
+        };
+        // A newly rendered GIF starts on its first frame, and cannot animate
+        // until the native owner permits this exact active home document.
+        // Deduplicate notifications so resource-meter ticks do no extra work.
+        let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+        for tab in &mut self.tabs {
+            if tab.url != "low://home" {
+                tab.home_motion = None;
+                continue;
+            }
+            if tab.loading || (!has_animation && tab.home_motion.is_none()) {
+                continue;
+            }
+            // An explicit GET can change view.url before Started has reached
+            // this event loop. Do not bind a home-motion permission to the
+            // previous document; the subsequent complete generation retries.
+            #[cfg(any(windows, target_os = "linux"))]
+            if tab.reloadable_document > tab.document {
+                continue;
+            }
+            let Some(view) = &tab.view else { continue };
+            if view.url().ok().is_some_and(|url| {
+                crate::ipc_policy::page_source(&url, cfg!(windows))
+                    == crate::ipc_policy::Source::Home
+            }) {
+                let allow = permitted && tab.id == self.active;
+                let state = (tab.document, allow);
+                if tab.home_motion != Some(state)
+                    && view
+                        .evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/')window.lowHomeMotion?.({allow})"))
+                        .is_ok()
+                {
+                    tab.home_motion = Some(state);
+                }
+            }
+        }
+    }
+
     fn sync_chrome(&mut self) {
+        self.sync_home_clock();
+        self.sync_player_state();
+        self.sync_home_motion();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -2088,7 +2408,7 @@ impl Engine {
         let tab = self.active_tab();
         let url = tab.map_or("", |t| t.url.as_str());
         let title = tab.map_or("", |t| t.title.as_str());
-        let (layout, power, search, theme, palette, bookmarked) = {
+        let (layout, power, search, theme, palette, bookmarked, bookmark_bar, bookmark_links) = {
             let store = lock_store(&self.ctx.store);
             let settings = store.settings();
             (
@@ -2098,6 +2418,8 @@ impl Engine {
                 settings.effective_theme().as_str(),
                 settings.active_palette().cloned(),
                 store.is_bookmarked(url),
+                settings.bookmark_bar,
+                store.bookmark_bar_links(),
             )
         };
         let status = self.status.as_deref();
@@ -2120,6 +2442,7 @@ impl Engine {
         "url": url,
         "title": title,
         "bookmarked": bookmarked,
+        "bookmarkBar": { "enabled": bookmark_bar, "links": bookmark_links, "height": BOOKMARK_BAR },
         "blocked": self.ctx.blocked.load(Ordering::Relaxed),
         "status": status,
         "search": search,
@@ -2149,6 +2472,10 @@ mod bookmark_import_webview_test;
 #[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
 #[path = "vault_webview_test.rs"]
 mod vault_webview_test;
+
+#[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
+#[path = "player_webview_test.rs"]
+mod player_webview_test;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "linux_energy_webview_test.rs"]
@@ -2191,7 +2518,7 @@ mod tests {
         );
         engine.vault_ready = true;
         for settings in [false, true] {
-            for action in ["open", "list", "add", "reveal", "delete"] {
+            for action in ["open", "list", "add", "reveal", "delete", "generate"] {
                 let body=serde_json::json!({"cmd":"vault","action":action,"origin":"https://fixture.invalid","username":"synthetic-user","password":"synthetic-secret","confirmed":true}).to_string();
                 let _ = engine.handle_ipc(
                     &body,
@@ -2231,7 +2558,7 @@ mod tests {
             ..Default::default()
         };
         let expected = rect(344., NAV, 656., 648.);
-        let actual = content_bounds(1000., 700., layout, false);
+        let actual = content_bounds(1000., 700., layout, false, false);
         assert_eq!(actual.position, expected.position);
         assert_eq!(actual.size, expected.size);
     }
@@ -2254,9 +2581,29 @@ mod tests {
                     ..Default::default()
                 },
                 expanded,
+                false,
             );
             assert_eq!(bounds.position, rect(x, y, w, h).position);
             assert_eq!(bounds.size, rect(x, y, w, h).size);
+            let with_bar = content_bounds(
+                1000.,
+                700.,
+                TabLayout {
+                    edge,
+                    compact,
+                    ..Default::default()
+                },
+                expanded,
+                true,
+            );
+            assert_eq!(
+                with_bar.position,
+                rect(x, y + BOOKMARK_BAR, w, h - BOOKMARK_BAR).position
+            );
+            assert_eq!(
+                with_bar.size,
+                rect(x, y + BOOKMARK_BAR, w, h - BOOKMARK_BAR).size
+            );
         }
     }
 }

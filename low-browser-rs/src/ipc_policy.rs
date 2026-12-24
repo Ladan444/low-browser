@@ -29,7 +29,7 @@ pub fn page_source(url: &str, windows: bool) -> Source {
         "settings" => Source::Settings,
         "bookmarks" => Source::Bookmarks,
         "history" => Source::History,
-        "about" | "help" | "keys" | "404" | "energy" => Source::Internal,
+        "about" | "help" | "keys" | "404" | "energy" | "player" => Source::Internal,
         _ => Source::Untrusted,
     }
 }
@@ -57,6 +57,7 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "install-update"
                 | "chrome-ready"
                 | "toggle-bookmark"
+                | "open-bookmark-bar"
                 | "vault"
         ),
         Source::Shortcut => matches!(
@@ -77,10 +78,17 @@ pub fn allow(source: Source, cmd: &str) -> bool {
             "open"
                 | "tab-layout"
                 | "set-theme"
+                | "set-bookmark-bar"
+                | "set-home-clock"
                 | "set-custom-theme"
                 | "reset-custom-theme"
                 | "set-ascii-art"
                 | "reset-ascii-art"
+                | "set-home-background-color"
+                | "set-home-background-image"
+                | "reset-home-background"
+                | "set-home-animation"
+                | "reset-home-animation"
                 | "open-profile"
                 | "create-profile"
                 | "open-temporary-profile"
@@ -158,6 +166,7 @@ pub fn internal_init_script(token: &str, windows: bool) -> String {
         "keys",
         "404",
         "energy",
+        "player",
     ]
     .iter()
     .flat_map(|p| [format!("{prefix}{p}"), format!("{prefix}{p}/")])
@@ -218,6 +227,30 @@ impl Shortcut {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn home_media_changes_are_settings_only() {
+        for cmd in [
+            "set-home-background-color",
+            "set-home-background-image",
+            "reset-home-background",
+            "set-home-animation",
+            "reset-home-animation",
+        ] {
+            assert!(super::allow(super::Source::Settings, cmd));
+            for source in [
+                super::Source::Untrusted,
+                super::Source::Chrome,
+                super::Source::Shortcut,
+                super::Source::Home,
+                super::Source::Bookmarks,
+                super::Source::History,
+                super::Source::Internal,
+            ] {
+                assert!(!super::allow(source, cmd));
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn exact_sources_only() {

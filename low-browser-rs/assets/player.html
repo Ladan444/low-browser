@@ -1,0 +1,29 @@
+<h1>LOW / ПЛЕЕР</h1>
+<p class="lead">Локальная музыка. Выберите аудиофайл на этом устройстве, затем нажмите «Воспроизвести».</p>
+<section class="player-card" aria-label="Локальный аудиоплеер">
+  <label for="playerFile">Аудиофайл (до 128 МиБ)</label>
+  <input id="playerFile" type="file" accept="audio/*,.mp3,.wav,.ogg,.oga,.opus,.flac,.m4a,.aac">
+  <p id="playerName" class="player-name">Файл не выбран</p>
+  <audio id="playerAudio" preload="metadata"></audio>
+  <div class="choices" role="group" aria-label="Управление воспроизведением">
+    <button id="playerPlay" type="button" disabled>▶ Воспроизвести</button>
+    <button id="playerPause" type="button" disabled>Ⅱ Пауза</button>
+    <button id="playerStop" type="button" disabled>■ Стоп</button>
+    <button id="playerClear" type="button" disabled>Убрать файл</button>
+  </div>
+  <label for="playerSeek">Позиция</label>
+  <div class="player-line"><input id="playerSeek" type="range" min="0" max="1000" value="0" step="1" disabled>
+    <output id="playerTime" for="playerSeek">0:00 / —</output></div>
+  <label for="playerVolume">Громкость</label>
+  <div class="player-line"><input id="playerVolume" type="range" min="0" max="100" value="50" step="1">
+    <output id="playerVolumeValue" for="playerVolume">50%</output></div>
+  <p id="playerStatus" role="status" aria-live="polite">Файлы не загружаются в сеть и не сохраняются браузером.</p>
+</section>
+<section class="player-card" aria-label="Визуализатор звука">
+  <h2>ASCII / СПЕКТР</h2>
+  <label class="compact-option"><input id="playerVisual" type="checkbox"> Включить локальный спектр</label>
+  <pre id="playerSpectrum" aria-hidden="true"></pre>
+  <p id="playerVisualStatus" class="muted">Визуализатор выключен.</p>
+  <p class="muted">Визуализация останавливается в фоновой вкладке, при Full Potato или уменьшенном движении. Воспроизведение не прерывается режимом экономии.</p>
+</section>
+<p class="muted">Поддержка MP3, WAV, Ogg/Opus, FLAC, M4A и AAC зависит от установленного системного движка. Если формат не поддерживается, выберите другой файл. Закрытие или обновление вкладки убирает выбранный файл. Нет плейлистов, загрузок из интернета или автозапуска.</p>
