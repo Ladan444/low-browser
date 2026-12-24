@@ -746,6 +746,20 @@ mod platform {
 use platform::Native;
 #[path = "fixtures/native_credential_gate.rs"]
 mod credential_gate;
+// Test-only imports of the actual profile/vault code and async research adapter.
+// The release binary does not link this adapter or expose its commands.
+#[path = "../src/autofill_adapter.rs"]
+mod autofill_adapter;
+#[path = "fixtures/native_async_adapter.rs"]
+mod native_async_adapter;
+#[path = "../src/password_import.rs"]
+mod password_import;
+#[path = "../src/profiles.rs"]
+mod profiles;
+#[path = "../src/vault.rs"]
+mod vault;
+#[path = "../src/vault_native.rs"]
+mod vault_native;
 
 fn marker_call(
     driver: &Native<'_>,
@@ -1012,6 +1026,7 @@ fn exercise(view: &WebView, ordinary_ipc: &AtomicUsize, pump: Pump<'_>) {
     assert_eq!(generic_read_or_fixture_mutation(view, "Array.from(document.querySelector('iframe').contentDocument.querySelectorAll('input')).map(e=>e.value)", pump), json!(["",""]));
 
     credential_gate::exercise(&driver, ordinary_ipc, &a, &b, pump);
+    native_async_adapter::exercise(&driver, &a, &b, pump);
 
     // Certificate failures are a mandatory negative native gate, not a generic
     // page error that might accidentally conceal an unsupported TLS fixture.

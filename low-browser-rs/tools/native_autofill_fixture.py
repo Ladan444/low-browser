@@ -222,10 +222,18 @@ def main():
                 env.pop(name, None)
             env.update(LOW_NATIVE_MARKER_A=a, LOW_NATIVE_MARKER_B=b, LOW_NATIVE_MARKER_BAD_CERT=bad)
             cmd = ["cargo", "test", "--locked", "--test", "native_autofill_marker",
-                   "--", "--ignored", "--test-threads=1", "--nocapture"]
+                   "--", "--exact", "native_autofill_marker_gate", "--ignored", "--test-threads=1", "--nocapture"]
             if sys.platform == "linux":
-                cmd = ["xvfb-run", "-a"] + cmd
-            call(*cmd, env=env, timeout=420, stage="run native isolated marker test")
+                # Real OS Secret Service test only in a fresh D-Bus session
+                # with disposable XDG paths. Never use an existing keyring.
+                for name, child in (("XDG_DATA_HOME","data"),("XDG_CONFIG_HOME","config"),
+                                    ("XDG_CACHE_HOME","cache"),("XDG_RUNTIME_DIR","runtime")):
+                    path = root / ("keyring-"+child)
+                    path.mkdir(mode=0o700)
+                    env[name] = str(path)
+                script = 'printf %s "low-synthetic-ci-vault-unlock" | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a "$@"'
+                cmd = ["dbus-run-session", "--", "bash", "-euc", script, "low-native-autofill-fixture"] + cmd
+            call(*cmd, env=env, timeout=420, stage="run native isolated marker and OS-store async adapter")
             if POSTS:
                 raise AssertionError("marker test submitted a form")
 
