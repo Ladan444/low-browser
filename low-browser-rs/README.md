@@ -4,7 +4,7 @@
 
 A Rust browser with a terminal-style shell. Type `/help` to see the available commands, or `/settings` to configure the browser. The tab bar can be placed at the top, bottom, left or right. Compact mode is available on either side; on Windows the expanded bar overlays the page. The selected DITHER NOIR theme is saved locally.
 
-The published stable release is v0.0.5. The [0.0.6 candidate](#006-candidate) section describes changes for the next version, not features of an already published binary.
+See [version 0.0.6](#version-006) for the new features and [release notes](../releases/v0.0.6.md) for limitations.
 
 <a name="архитектура"></a>
 ## Architecture
@@ -82,7 +82,7 @@ A bare GUI application invocation from PowerShell may be asynchronous; the EXE i
 | Portable | `data/` next to the executable |
 | Override | `LOW_BROWSER_DATA` |
 
-In the 0.0.6 candidate, the default profile keeps its previous directory; named profiles use `profiles/p-<id>/`, and temporary profiles use unique directories under `temporary/`. A persistent profile stores its settings and bookmarks in `state.json`. Site data is kept separately by the WebView. LOW passwords are kept in the OS credential store, not in `state.json`.
+In version 0.0.6, the default profile keeps its previous directory; named profiles use `profiles/p-<id>/`, and temporary profiles use unique directories under `temporary/`. A persistent profile stores its settings and bookmarks in `state.json`. Site data is kept separately by the WebView. LOW passwords are kept in the OS credential store, not in `state.json`.
 
 <a name="что-уже-умеет"></a>
 ## Current features
@@ -97,7 +97,8 @@ In the 0.0.6 candidate, the default profile keeps its previous directory; named 
 - Portable mode and a compact release build (LTO, `opt-level=s`, stripped symbols).
 
 <a name="кандидат-006"></a>
-## 0.0.6 candidate
+<a name="006-candidate"></a>
+## Version 0.0.6
 
 - **Appearance:** editor for six colours with live preview, contrast checks, JSON import/export and reset. Local PNG, JPG, WebP, GIF and BMP to ASCII conversion with 16 brightness levels, detail, contrast and inversion controls, and TXT export. The image is not sent over the network.
 - **Profiles:** create a named profile or open a temporary window in Settings. `--profile work` and `--temporary-profile` are also available. Names support 1–32 lowercase Latin letters, digits, hyphens and underscores; the first character must be a letter or digit. Profiles can be open simultaneously in separate windows with independent site data and settings. Temporary window data is cleaned up on closing; after a crash, cleanup is retried at the next launch. This is not a guarantee of trace-free use.
@@ -119,7 +120,7 @@ Three separate mechanisms:
 
 1. Domains from the built-in list (`assets/blocklist.txt`) and the user's file are blocked during navigation.
 2. Cosmetic CSS (`assets/cosmetic.css`) hides common ad containers, but does not block network requests by itself.
-3. Blocklist diagnostics are available in `low://settings`. In the 0.0.6 candidate, the technical rule count has been removed from the home page; the blocklist remains enabled.
+3. Blocklist diagnostics are available in `low://settings`. In version 0.0.6, the technical rule count has been removed from the home page; the blocklist remains enabled.
 
 Blocking subresource requests (images, scripts, etc.) depends on engine capabilities and is not guaranteed. To extend the list, create or edit `blocklist.txt` in the current profile directory in hosts format (`0.0.0.0 ads.example.com`) and restart that window: the list is read at startup.
 
@@ -188,7 +189,7 @@ Suspension retains the WebView; selecting it restores the page. Automatic full u
 
 CPU and RAM targets are soft, not hard OS limits.
 
-The Linux candidate implements live CPU and resident-memory (RSS) readings for the browser process tree. CPU is measurement only. Under sustained RSS pressure, Adaptive and Full Potato may discard an eligible inactive page only after explicit automatic-discard permission and per-document opt-in. Navigation resets document permission. Active, protected, unknown or potentially interactive pages are excluded conservatively. No hard CPU/RAM caps, native background suspension, universal JavaScript disabling or guaranteed memory reduction are provided on Linux. Native Linux tests confirmed process-tree measurements and controlled discard of an eligible background page. The Linux path does not provide Windows mode parity.
+The Linux implementation provides live CPU and resident-memory (RSS) readings for the browser process tree. CPU is measurement only. Under sustained RSS pressure, Adaptive and Full Potato may discard an eligible inactive page only after explicit automatic-discard permission and per-document opt-in. Navigation resets document permission. Active, protected, unknown or potentially interactive pages are excluded conservatively. No hard CPU/RAM caps, native background suspension, universal JavaScript disabling or guaranteed memory reduction are provided on Linux. Native Linux tests confirmed process-tree measurements and controlled discard of an eligible background page. The Linux path does not provide Windows mode parity.
 
 For an isolated Windows test, copy the EXE into a separate directory with `portable.txt` and without the `LOW_BROWSER_DATA` environment variable. The `--native-frame` option restores the native window frame. Drag the inner edge of the side bar to change its width; double-click to reset the width. For horizontal tabs, open `/settings`.
 

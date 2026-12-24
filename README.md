@@ -4,7 +4,7 @@
 
 A Rust browser with a terminal-style interface, the monochrome LOW DITHER NOIR theme, and address-bar commands.
 
-[Download the latest release](https://github.com/Ladan444/low-browser/releases/latest) · [Build guide](low-browser-rs/README.md)
+[Download the latest release](https://github.com/Ladan444/low-browser/releases/latest) · [v0.0.6](https://github.com/Ladan444/low-browser/releases/tag/v0.0.6) · [Build guide](low-browser-rs/README.md)
 
 On Windows x64, extract the ZIP and run `low-browser.exe` next to `portable.txt`. WebView2 Runtime is required.
 
@@ -16,9 +16,10 @@ Settings let you switch between the dark and light LOW DITHER NOIR themes; the s
 
 The ⚡ button next to the bookmark star opens tab controls. CPU and memory targets and the Normal, Adaptive and Full Potato modes are available on Windows. Automatic full tab unloading requires separate permission. [Guide](low-browser-rs/README.md#low-adaptive-energy-power) · [Changes in v0.0.4](releases/v0.0.4.md)
 
-## 0.0.6 candidate
+<a name="006-candidate"></a>
+## Version 0.0.6
 
-The published stable release is v0.0.5. The 0.0.6 candidate has verified theme editing, local image-to-ASCII conversion, separate local profile windows, manual OS-backed password storage, HTML bookmark import, and local password CSV import. A limited local CSS-only extension importer and Flowseal release-metadata/ZIP verification passed native fixture tests on Windows and Linux; Linux process-tree telemetry and controlled background-page discard also passed native tests. Release packaging and publication are pending. [Candidate notes](releases/v0.0.6.md) · [Guide](low-browser-rs/README.md).
+Version 0.0.6 adds theme editing, local image-to-ASCII conversion, separate local profile windows, manual OS-backed password storage, HTML bookmark import, and local password CSV import. A limited local CSS-only extension importer and Flowseal release-metadata/ZIP verification passed native fixture tests on Windows and Linux; Linux process-tree telemetry and controlled background-page discard also passed native tests. [Release notes](releases/v0.0.6.md) · [Guide](low-browser-rs/README.md).
 
 Import uses local HTML bookmark and password CSV exports, not Google/Mozilla OAuth or history import. Extension compatibility is limited to a validated CSS-only subset, without extension JavaScript. Flowseal metadata lookup and manual local ZIP verification do not install or run Zapret. Linux process-tree CPU/RSS monitoring and opt-in eligible background-page discard under memory pressure passed native checks; CPU and RAM targets are not hard OS limits.
 
