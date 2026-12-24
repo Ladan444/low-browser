@@ -29,8 +29,8 @@ def call(*args, timeout=45, stage="fixture subprocess", **kwargs):
 
 
 def windows_root_command(stage, command, cert_der, thumb):
-    """Official LocalMachine Root provider on the elevated hosted runner.
-    Never use the CurrentUser Root GUI prompt path; no TLS-error override.
+    """Documented .NET X509Store API, independent of the PS Cert: provider.
+    Never use a CurrentUser Root GUI prompt path; no TLS-error override.
     """
     if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
@@ -41,9 +41,41 @@ def windows_root_command(stage, command, cert_der, thumb):
 $ErrorActionPreference = 'Stop'
 $thumb = $env:LOW_NATIVE_TEST_CA_THUMB
 if ($thumb -notmatch '^[0-9A-F]{40}$') { throw 'invalid synthetic CA identity' }
-$path = Join-Path 'Cert:\LocalMachine\Root' $thumb
+$principal = [Security.Principal.WindowsPrincipal]::new(
+    [Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'hosted Windows runner is not elevated'
+}
+$der = [IO.File]::ReadAllBytes($env:LOW_NATIVE_TEST_CA_DER)
+$cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
+if ($cert.Thumbprint -ne $thumb -or $cert.HasPrivateKey) {
+    throw 'synthetic CA input identity mismatch'
+}
+$store = [Security.Cryptography.X509Certificates.X509Store]::new(
+    [Security.Cryptography.X509Certificates.StoreName]::Root,
+    [Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+try {
+    $flags = ([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite -bor [Security.Cryptography.X509Certificates.OpenFlags]::OpenExistingOnly)
+    $store.Open($flags)
+    function Find-SyntheticCA {
+        $store.Certificates.Find(
+            [Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+            $thumb, $false)
+    }
+    function Confirm-ExactCA($candidate) {
+        if ($candidate.Thumbprint -ne $thumb -or
+            [Convert]::ToBase64String($candidate.RawData) -ne [Convert]::ToBase64String($der)) {
+            throw 'certificate store DER identity mismatch'
+        }
+    }
 """
-    call("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", setup + command,
+    teardown = r"""
+} finally {
+    $store.Close()
+    $cert.Dispose()
+}
+"""
+    call("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", setup + command + teardown,
          env=env, timeout=45, stage=stage)
 
 
@@ -85,42 +117,36 @@ def trust(ca):
     if sys.platform == "win32":
         # GitHub-hosted Windows VMs run as Administrator with UAC disabled.
         # CurrentUser Root can invoke a desktop trust prompt; use the documented
-        # LocalMachine Root provider only on this disposable hosted environment.
+        # LocalMachine Root X509Store only on this disposable hosted environment.
         # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-        # https://learn.microsoft.com/en-us/powershell/module/pki/import-certificate
+        # https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.x509certificates.x509store
         der = ssl.PEM_cert_to_DER_cert(ca.read_text())
         cert_der = ca.with_suffix(".cer")
         cert_der.write_bytes(der)
         thumb = hashlib.sha1(der).hexdigest().upper()  # Windows store identity, not TLS verification.
         # A pre-existing certificate must never be removed, even on a CI VM.
         windows_root_command("Windows machine root preflight", r"""
-$principal = [Security.Principal.WindowsPrincipal]::new(
-    [Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'hosted Windows runner is not elevated'
-}
-if (Test-Path -LiteralPath $path) { throw 'synthetic CA unexpectedly already exists' }
+if (@(Find-SyntheticCA).Count -ne 0) { throw 'synthetic CA unexpectedly already exists' }
 """, cert_der, thumb)
         try:
             windows_root_command("Windows machine root import and verify", r"""
-$imported = @(Import-Certificate -FilePath $env:LOW_NATIVE_TEST_CA_DER -CertStoreLocation 'Cert:\LocalMachine\Root')
-if ($imported.Count -ne 1 -or $imported[0].Thumbprint -ne $thumb) {
-    throw 'certificate import identity mismatch'
-}
-$stored = Get-Item -LiteralPath $path
-if ($stored.Thumbprint -ne $thumb) { throw 'certificate store identity mismatch' }
+if (@(Find-SyntheticCA).Count -ne 0) { throw 'synthetic CA unexpectedly already exists' }
+$store.Add($cert)
+$found = @(Find-SyntheticCA)
+if ($found.Count -ne 1) { throw 'certificate import identity mismatch' }
+Confirm-ExactCA $found[0]
 Write-Host 'synthetic CA installed and exact identity verified'
 """, cert_der, thumb)
             yield
         finally:
             # Also remove a partially imported CA if import throws or times out.
             windows_root_command("Windows machine root exact cleanup", r"""
-if (Test-Path -LiteralPath $path) {
-    $stored = Get-Item -LiteralPath $path
-    if ($stored.Thumbprint -ne $thumb) { throw 'refusing nonmatching certificate removal' }
-    Remove-Item -LiteralPath $path -Force
+$found = @(Find-SyntheticCA)
+foreach ($stored in $found) {
+    Confirm-ExactCA $stored
+    $store.Remove($stored)
 }
-if (Test-Path -LiteralPath $path) { throw 'synthetic CA still exists after cleanup' }
+if (@(Find-SyntheticCA).Count -ne 0) { throw 'synthetic CA still exists after cleanup' }
 Write-Host 'synthetic CA removal verified'
 """, cert_der, thumb)
     elif sys.platform == "linux":

@@ -77,12 +77,18 @@ mod platform {
     use super::*;
     use javascriptcore::ValueExt;
     use webkit2gtk::{
-        gio, glib::prelude::ObjectExt, LoadEvent, TLSErrorsPolicy, WebContextExt, WebViewExt,
+        gio, glib::prelude::ObjectExt, LoadEvent, TLSErrorsPolicy, UserContentInjectedFrames,
+        UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebContextExt, WebViewExt,
     };
     use wry::WebViewExtUnix;
 
     pub struct Native<'a> {
         pub view: &'a WebView,
+        manager: UserContentManager,
+        world_name: String,
+        verification_world_name: String,
+        scripts: [UserScript; 2],
     }
     impl<'a> Native<'a> {
         pub fn new(view: &'a WebView, _: Pump<'_>) -> Self {
@@ -91,7 +97,47 @@ mod platform {
                 native.context().unwrap().tls_errors_policy(),
                 TLSErrorsPolicy::Fail
             );
-            Self { view }
+            // The one-off named eval didn't retain its global in the native
+            // runtime. Register the named worlds with WebKit's content manager
+            // before loading the fixture, using its document-start API.
+            // These are synthetic origins only; no secrets or DOM state are
+            // exported, and the marker bootstrap cannot run in an iframe.
+            let manager = native
+                .user_content_manager()
+                .expect("native content manager");
+            let world_name = format!("low-test-marker-{}", nonce());
+            let verification_world_name = format!("low-test-verify-{}", nonce());
+            let origins = json!([
+                fixture_origin("LOW_NATIVE_MARKER_A"),
+                fixture_origin("LOW_NATIVE_MARKER_B")
+            ]);
+            let source = format!(
+                "if(window===window.top && {origins}.includes(location.origin)){{ {BOOTSTRAP} }}"
+            );
+            let make = |name| {
+                UserScript::for_world(
+                    &source,
+                    UserContentInjectedFrames::TopFrame,
+                    UserScriptInjectionTime::Start,
+                    name,
+                    &[],
+                    &[],
+                )
+            };
+            let scripts = [
+                make(world_name.as_str()),
+                make(verification_world_name.as_str()),
+            ];
+            for script in &scripts {
+                manager.add_script(script);
+            }
+            Self {
+                view,
+                manager,
+                world_name,
+                verification_world_name,
+                scripts,
+            }
         }
 
         pub fn load(&self, href: &str, pump: Pump<'_>) -> Load {
@@ -140,13 +186,39 @@ mod platform {
             result
         }
 
+        fn registered_world(&self, name: &str, pump: Pump<'_>) -> String {
+            // Distinguish a missing document-start script from mismatched
+            // global/Window wrappers in the named evaluation context.
+            let presence = self
+                .evaluate(
+                    name,
+                    r#"({
+                globalProbe:typeof globalThis.lowMarkerProbe==='function',
+                globalConfirm:typeof globalThis.lowMarkerConfirm==='function',
+                globalDiagnostics:typeof globalThis.lowMarkerDiagnostics==='function',
+                windowProbe:typeof window.lowMarkerProbe==='function',
+                windowDiagnostics:typeof window.lowMarkerDiagnostics==='function',
+                sameGlobal:globalThis===window
+            })"#,
+                    pump,
+                )
+                .expect("WebKitGTK named-world document-start presence");
+            eprintln!("[native synthetic marker] registered named-world presence: {presence}");
+            assert!(
+                presence["globalProbe"] == true
+                    && presence["globalConfirm"] == true
+                    && presence["globalDiagnostics"] == true,
+                "WebKitGTK registered document-start world not accessible via named eval"
+            );
+            name.to_owned()
+        }
+
         pub fn world(&self, pump: Pump<'_>) -> String {
-            let name = format!("low-test-marker-{}", nonce());
-            // v2_38 is LOW's actual enabled feature, so use the named-world
-            // API available since v2_22, not the v2_40-only newer wrapper.
-            let boot = format!("{BOOTSTRAP}\ntrue");
-            assert_eq!(self.evaluate(&name, &boot, pump).unwrap(), json!(true));
-            name
+            self.registered_world(&self.world_name, pump)
+        }
+
+        pub fn verification_world(&self, pump: Pump<'_>) -> String {
+            self.registered_world(&self.verification_world_name, pump)
         }
 
         pub fn evaluate(&self, world: &str, script: &str, pump: Pump<'_>) -> Result<Value, String> {
@@ -169,6 +241,14 @@ mod platform {
                 },
             );
             wait(&rx, pump, "WebKitGTK named-world result")
+        }
+    }
+
+    impl Drop for Native<'_> {
+        fn drop(&mut self) {
+            for script in &self.scripts {
+                self.manager.remove_script(script);
+            }
         }
     }
 }
@@ -387,6 +467,10 @@ mod platform {
             unique
         }
 
+        pub fn verification_world(&self, pump: Pump<'_>) -> String {
+            self.world(pump)
+        }
+
         pub fn evaluate(&self, world: &str, script: &str, pump: Pump<'_>) -> Result<Value, String> {
             let result = self.cdp(
                 "Runtime.evaluate",
@@ -496,8 +580,8 @@ fn exercise(view: &WebView, pump: Pump<'_>) {
     assert_eq!(driver.load(&href, pump), Load::Success);
     let world = driver.world(pump);
     assert_eq!(
-        generic_read_or_fixture_mutation(view, "typeof globalThis.lowMarkerProbe", pump),
-        json!("undefined")
+        generic_read_or_fixture_mutation(view, "typeof globalThis.lowMarkerProbe==='undefined' && typeof window.lowMarkerProbe==='undefined' && typeof window.lowMarkerDiagnostics==='undefined'", pump),
+        json!(true)
     );
     let before = marker_diagnostics(
         &driver,
@@ -537,7 +621,11 @@ fn exercise(view: &WebView, pump: Pump<'_>) {
         marker_call(&driver, &world, "lowMarkerConfirm", &a, &href, &token, pump).unwrap(),
         json!(true)
     );
-    let independent_world = driver.world(pump);
+    let independent_world = driver.verification_world(pump);
+    assert_ne!(
+        independent_world, world,
+        "verification world must be independent"
+    );
     assert_eq!(
         driver
             .evaluate(
