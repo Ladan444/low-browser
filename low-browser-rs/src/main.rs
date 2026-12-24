@@ -5,6 +5,9 @@
 //! (WebView2 на Windows — Chromium; WKWebView на macOS; WebKitGTK на Linux).
 //! Весь интерфейс, вкладки, история, закладки и блокировка — на Rust.
 
+// The packaged desktop binary must not allocate a console on ordinary launch.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod assets;
 mod energy;
 mod engine;
@@ -44,6 +47,43 @@ fn session_id() -> String {
     format!("LW-{:06X}", (nanos % 0xFF_FFFF) as u64)
 }
 
+// A GUI-subsystem process can inherit redirected standard handles, or have
+// none. Only the CLI paths attach to an existing parent console; never
+// allocate a new console (including when launched by Explorer).
+fn prepare_cli_output() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{
+            AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+            STD_OUTPUT_HANDLE,
+        };
+
+        // SAFETY: this runs before any output and before the browser creates
+        // threads. We borrow the process standard handles without closing them.
+        unsafe {
+            let stdout = GetStdHandle(STD_OUTPUT_HANDLE)
+                .ok()
+                .filter(|handle| !handle.is_invalid());
+            let stderr = GetStdHandle(STD_ERROR_HANDLE)
+                .ok()
+                .filter(|handle| !handle.is_invalid());
+            if stdout.is_some() && stderr.is_some() {
+                return;
+            }
+            if AttachConsole(ATTACH_PARENT_PROCESS).is_ok() {
+                // Attaching can replace the handle table. Retain the handles
+                // supplied by the caller so output redirection still works.
+                if let Some(handle) = stdout {
+                    let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
+                }
+                if let Some(handle) = stderr {
+                    let _ = SetStdHandle(STD_ERROR_HANDLE, handle);
+                }
+            }
+        }
+    }
+}
+
 fn print_help() {
     println!(
         "LOW-BROWSER v{VERSION} — тихий терминальный браузер\n\n\
@@ -69,18 +109,22 @@ fn main() {
             "--portable" => portable = true,
             "--low-preview" | "--native-frame" => (),
             "--print-energy-preview" => {
+                prepare_cli_output();
                 println!("{}", energy::preview());
                 return;
             }
             "--help" | "-h" => {
+                prepare_cli_output();
                 print_help();
                 return;
             }
             "--version" | "-V" => {
+                prepare_cli_output();
                 println!("low-browser {VERSION}");
                 return;
             }
             other => {
+                prepare_cli_output();
                 eprintln!("Ошибка: неизвестный параметр {other}. См. --help");
                 std::process::exit(2);
             }

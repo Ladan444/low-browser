@@ -1,6 +1,6 @@
 [package]
 name = "low-browser"
-version = "0.0.4"
+version = "0.0.5"
 description = "Браузер на Rust с терминальным интерфейсом и настраиваемой панелью вкладок"
 authors = ["Ladan444"]
 edition = "2021"
@@ -24,7 +24,7 @@ tao = "0.38"
 gtk = "0.19"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 webview2-com = "0.39.1"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]

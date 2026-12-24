@@ -13,8 +13,7 @@ if(Test-Path "$portable/data"){throw 'Keep test profiles separate. Use a clean s
 Copy-Item -LiteralPath 'target/release/low-browser.exe' -Destination "$portable/low-browser.exe"
 Copy-Item -LiteralPath 'assets/blocklist.txt' -Destination "$portable/README-blocklist.txt"
 Set-Content -LiteralPath "$portable/portable.txt" -Value '1' -Encoding ascii
-$actual=& "$portable/low-browser.exe" --version
-if($LASTEXITCODE -or $actual -ne "low-browser $version"){throw 'Binary version mismatch.'}
+& "$PSScriptRoot/verify-windows-cli.ps1" -Binary "$portable/low-browser.exe" -Version $version
 $name='low-browser-portable-windows-x86_64.zip'
 Compress-Archive -LiteralPath "$portable/low-browser.exe","$portable/portable.txt","$portable/README-blocklist.txt" -DestinationPath "$dst/$name" -Force
 $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath "$dst/$name").Hash.ToLowerInvariant()

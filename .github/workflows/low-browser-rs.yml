@@ -30,9 +30,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev build-essential curl wget file
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: low-browser-rs
+      - name: Check formatting
+        working-directory: low-browser-rs
+        run: cargo fmt --all -- --check
       - name: Test workspace
         working-directory: low-browser-rs
         run: cargo test --workspace --locked
@@ -71,9 +76,18 @@ jobs:
         run: |
           $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
           $binary = if ($IsWindows) { './target/release/low-browser.exe' } else { './target/release/low-browser' }
-          $actual = & $binary --version
-          if ($LASTEXITCODE -ne 0 -or $actual -ne "low-browser $version") { throw 'Binary version mismatch' }
+          if ($IsWindows) {
+            & ./tools/verify-windows-cli.ps1 -Binary $binary -Version $version
+          } else {
+            $actual = & $binary --version
+            if ($LASTEXITCODE -ne 0 -or $actual -ne "low-browser $version") { throw 'Binary version mismatch' }
+          }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Release tag mismatch' }
+      - name: Verify Windows ZIP and updater compatibility
+        if: runner.os == 'Windows'
+        working-directory: low-browser-rs
+        shell: pwsh
+        run: ./tools/package-windows.ps1
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

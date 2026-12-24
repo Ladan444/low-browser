@@ -1,27 +1,28 @@
 <!doctype html>
-<html lang="ru"><meta charset="utf-8">
+<html lang="ru" data-theme="dark"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LOW Adaptive Energy Power</title>
 <style>
+/*LOW_THEME*/
 *{box-sizing:border-box}
-body{margin:0;background:#141711;color:#eff2e7;font:14px/1.6 "Cascadia Mono",Consolas,monospace}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 "Cascadia Mono",Consolas,monospace}
 main{width:min(720px,92%);margin:7vh auto}
 h1{font-size:clamp(20px,4vw,30px);letter-spacing:-.05em;margin:.4em 0}
-small,caption,legend,td+td{color:#B3BF91}
+small,caption,legend,td+td{color:var(--focus)}
 fieldset{border:0;padding:0;margin:28px 0}
 legend,caption{padding:0 0 10px;text-align:left}
-label{display:flex;align-items:center;gap:14px;padding:14px;margin:6px 0;border-radius:10px;background:#22271d;cursor:pointer}
-label:has(:checked){background:#515B36;color:white}
-label:focus-within{outline:2px solid #B3BF91;outline-offset:2px}
-input{accent-color:#B3BF91}
+label{display:flex;align-items:center;gap:14px;padding:14px;margin:6px 0;border-radius:0;background:var(--panel);cursor:pointer}
+label:has(:checked){background:var(--selected);color:var(--fg)}
+label:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+input{accent-color:var(--focus)}
 b{min-width:12ch}
 table{width:100%;border-collapse:collapse}
-td{padding:9px 0;border-top:1px solid #3e4534}
+td{padding:9px 0;border-top:1px solid var(--line-soft)}
 td+td{text-align:right}
 @media(max-width:540px){label{flex-wrap:wrap}}
 </style>
 <main>
-<small>low_ / ⚡ ПРЕДПРОСМОТР</small>
+<small>low_ / POWER · ПРЕДПРОСМОТР</small>
 <h1>LOW Adaptive Energy Power</h1>
 Выбор временный. Вкладки остаются в памяти, ограничения не применяются.
 <fieldset><legend>Профиль потребления</legend>
