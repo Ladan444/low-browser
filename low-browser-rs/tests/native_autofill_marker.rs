@@ -4,7 +4,12 @@
 
 use serde_json::{json, Value};
 use std::{
-    sync::mpsc,
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
     time::{Duration, Instant},
 };
 use wry::{WebView, WebViewBuilder};
@@ -72,6 +77,48 @@ enum Load {
     OtherError,
 }
 
+#[derive(Clone, Copy, Default)]
+struct NavigationState {
+    generation: u64,
+    native_id: u64,
+    loading: bool,
+    trusted: bool,
+}
+impl NavigationState {
+    fn advance(&mut self) {
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("fixture generation exhausted");
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentStamp {
+    generation: u64,
+    href: String,
+    origin: String,
+}
+fn native_stamp(view: &WebView, state: NavigationState) -> Option<DocumentStamp> {
+    if state.generation == 0 || state.loading || !state.trusted {
+        return None;
+    }
+    let href = view.url().ok()?;
+    let parsed = url::Url::parse(&href).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("127.0.0.1")
+        || parsed.port().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(DocumentStamp {
+        generation: state.generation,
+        origin: parsed.origin().ascii_serialization(),
+        href,
+    })
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -89,6 +136,8 @@ mod platform {
         world_name: String,
         verification_world_name: String,
         scripts: [UserScript; 2],
+        navigation: Rc<Cell<NavigationState>>,
+        navigation_handlers: Vec<webkit2gtk::glib::SignalHandlerId>,
     }
     impl<'a> Native<'a> {
         pub fn new(view: &'a WebView, _: Pump<'_>) -> Self {
@@ -131,12 +180,49 @@ mod platform {
             for script in &scripts {
                 manager.add_script(script);
             }
+            let navigation = Rc::new(Cell::new(NavigationState::default()));
+            let nav = navigation.clone();
+            let load = native.connect_load_changed(move |web, event| {
+                let mut state = nav.get();
+                match event {
+                    LoadEvent::Started | LoadEvent::Redirected => {
+                        state.advance();
+                        state.loading = true;
+                        state.trusted = false;
+                    }
+                    LoadEvent::Committed => {
+                        state.trusted = web.tls_info().is_some_and(|(_, flags)| flags.is_empty());
+                    }
+                    LoadEvent::Finished => {
+                        state.loading = false;
+                        state.trusted &= web.tls_info().is_some_and(|(_, flags)| flags.is_empty());
+                    }
+                    _ => {}
+                }
+                nav.set(state);
+            });
+            let nav = navigation.clone();
+            let uri = native.connect_uri_notify(move |_| {
+                let mut state = nav.get();
+                state.advance();
+                nav.set(state);
+            });
+            let nav = navigation.clone();
+            let failed = native.connect_load_failed(move |_, _, _, _| {
+                let mut state = nav.get();
+                state.loading = false;
+                state.trusted = false;
+                nav.set(state);
+                false
+            });
             Self {
                 view,
                 manager,
                 world_name,
                 verification_world_name,
                 scripts,
+                navigation,
+                navigation_handlers: vec![load, uri, failed],
             }
         }
 
@@ -195,6 +281,7 @@ mod platform {
                     r#"({
                 globalProbe:typeof globalThis.lowMarkerProbe==='function',
                 globalConfirm:typeof globalThis.lowMarkerConfirm==='function',
+                syntheticConfirm:typeof globalThis.lowSyntheticCredentialConfirm==='function',
                 globalDiagnostics:typeof globalThis.lowMarkerDiagnostics==='function',
                 windowProbe:typeof window.lowMarkerProbe==='function',
                 windowDiagnostics:typeof window.lowMarkerDiagnostics==='function',
@@ -207,6 +294,7 @@ mod platform {
             assert!(
                 presence["globalProbe"] == true
                     && presence["globalConfirm"] == true
+                    && presence["syntheticConfirm"] == true
                     && presence["globalDiagnostics"] == true,
                 "WebKitGTK registered document-start world not accessible via named eval"
             );
@@ -219,6 +307,60 @@ mod platform {
 
         pub fn verification_world(&self, pump: Pump<'_>) -> String {
             self.registered_world(&self.verification_world_name, pump)
+        }
+
+        pub fn stamp(&self) -> Option<DocumentStamp> {
+            let web = self.view.webview();
+            if web.is_loading()
+                || web.context()?.tls_errors_policy() != TLSErrorsPolicy::Fail
+                || !web.tls_info().is_some_and(|(_, flags)| flags.is_empty())
+            {
+                return None;
+            }
+            native_stamp(self.view, self.navigation.get())
+        }
+
+        pub fn credential_arguments(
+            &self,
+            world: &str,
+            stamp: &DocumentStamp,
+            nonce: &str,
+            username: &str,
+            password: &str,
+            pump: Pump<'_>,
+        ) -> Result<bool, String> {
+            // v2_40 test-only feature; typed a{sv} arguments, no secret in code.
+            let args = webkit2gtk::glib::VariantDict::new(None);
+            for (key, value) in [
+                ("origin", stamp.origin.as_str()),
+                ("href", stamp.href.as_str()),
+                ("nonce", nonce),
+                ("username", username),
+                ("password", password),
+            ] {
+                args.insert(key, value);
+            }
+            let args = args.end();
+            let body = "return globalThis.lowSyntheticCredentialConfirm?.(origin,href,nonce,username,password)===true";
+            let (tx, rx) = mpsc::channel();
+            self.view.webview().call_async_javascript_function(
+                body,
+                Some(&args),
+                Some(world),
+                None,
+                None::<&gio::Cancellable>,
+                move |response| {
+                    let result = response
+                        .ok()
+                        .and_then(|value| value.to_json(0))
+                        .and_then(|value| serde_json::from_str::<bool>(&value).ok())
+                        .ok_or_else(|| {
+                            "isolated synthetic credential result unavailable".to_owned()
+                        });
+                    let _ = tx.send(result);
+                },
+            );
+            wait(&rx, pump, "WebKitGTK typed isolated credential arguments")
         }
 
         pub fn evaluate(&self, world: &str, script: &str, pump: Pump<'_>) -> Result<Value, String> {
@@ -249,6 +391,10 @@ mod platform {
             for script in &self.scripts {
                 self.manager.remove_script(script);
             }
+            let web = self.view.webview();
+            for handler in self.navigation_handlers.drain(..) {
+                web.disconnect(handler);
+            }
         }
     }
 }
@@ -266,7 +412,7 @@ mod platform {
             COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
             COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
         },
-        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        NavigationCompletedEventHandler, NavigationStartingEventHandler, SourceChangedEventHandler,
     };
     use windows::core::{BOOL, HSTRING, PWSTR};
     use wry::WebViewExtWindows;
@@ -276,6 +422,8 @@ mod platform {
         events: mpsc::Receiver<Value>,
         subscription: ICoreWebView2DevToolsProtocolEventReceiver,
         subscription_token: i64,
+        navigation: Rc<Cell<NavigationState>>,
+        navigation_tokens: [i64; 3],
     }
     impl<'a> Native<'a> {
         pub fn new(view: &'a WebView, pump: Pump<'_>) -> Self {
@@ -304,11 +452,70 @@ mod platform {
                     .add_DevToolsProtocolEventReceived(&handler, &mut subscription_token)
                     .unwrap()
             };
+            // Persistent native events bind future selection/confirmation to
+            // actual top-level navigation, not a title or script-provided URL.
+            let navigation = Rc::new(Cell::new(NavigationState::default()));
+            let nav = navigation.clone();
+            let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut state = nav.get();
+                    state.advance();
+                    unsafe {
+                        args.NavigationId(&mut state.native_id)?;
+                    }
+                    state.loading = true;
+                    state.trusted = false;
+                    nav.set(state);
+                }
+                Ok(())
+            }));
+            let nav = navigation.clone();
+            let source = SourceChangedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut new_doc = BOOL(0);
+                    unsafe {
+                        args.IsNewDocument(&mut new_doc)?;
+                    }
+                    let mut state = nav.get();
+                    state.advance();
+                    if new_doc.as_bool() {
+                        state.trusted = false;
+                    }
+                    nav.set(state);
+                }
+                Ok(())
+            }));
+            let nav = navigation.clone();
+            let complete = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut id = 0;
+                    let mut valid = BOOL(0);
+                    unsafe {
+                        args.NavigationId(&mut id)?;
+                        args.IsSuccess(&mut valid)?;
+                    }
+                    let mut state = nav.get();
+                    if state.native_id == id && state.loading {
+                        state.loading = false;
+                        state.trusted = valid.as_bool();
+                        nav.set(state);
+                    }
+                }
+                Ok(())
+            }));
+            let (mut t1, mut t2, mut t3) = (0, 0, 0);
+            unsafe {
+                core.add_NavigationStarting(&starting, &mut t1).unwrap();
+                core.add_SourceChanged(&source, &mut t2).unwrap();
+                core.add_NavigationCompleted(&complete, &mut t3).unwrap();
+            }
             let this = Self {
                 view,
                 events,
                 subscription,
                 subscription_token,
+                navigation,
+                navigation_tokens: [t1, t2, t3],
             };
             this.cdp("Runtime.enable", json!({}), pump).unwrap();
             this.cdp("Page.enable", json!({}), pump).unwrap();
@@ -325,6 +532,7 @@ mod platform {
                     | "Page.getFrameTree"
                     | "Page.createIsolatedWorld"
                     | "Runtime.evaluate"
+                    | "Runtime.callFunctionOn"
             ));
             let (tx, rx) = mpsc::channel();
             let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
@@ -471,6 +679,37 @@ mod platform {
             self.world(pump)
         }
 
+        pub fn stamp(&self) -> Option<DocumentStamp> {
+            native_stamp(self.view, self.navigation.get())
+        }
+
+        pub fn credential_arguments(
+            &self,
+            world: &str,
+            stamp: &DocumentStamp,
+            nonce: &str,
+            username: &str,
+            password: &str,
+            pump: Pump<'_>,
+        ) -> Result<bool, String> {
+            // Native CDP parameters separate from fixed function source;
+            // uniqueContextId cannot target a recycled process context.
+            let params = json!({
+                "functionDeclaration":"function(origin,href,nonce,username,password){return globalThis.lowSyntheticCredentialConfirm?.(origin,href,nonce,username,password)===true}",
+                "uniqueContextId":world,"silent":true,"returnByValue":true,
+                "arguments":[{"value":stamp.origin},{"value":stamp.href},{"value":nonce},{"value":username},{"value":password}]
+            });
+            let result = self
+                .cdp("Runtime.callFunctionOn", params, pump)
+                .map_err(|_| "isolated synthetic credential dispatch failed".to_owned())?;
+            if result.get("exceptionDetails").is_some() {
+                return Err("isolated synthetic credential callback failed".into());
+            }
+            result["result"]["value"]
+                .as_bool()
+                .ok_or_else(|| "isolated synthetic credential result unavailable".into())
+        }
+
         pub fn evaluate(&self, world: &str, script: &str, pump: Pump<'_>) -> Result<Value, String> {
             let result = self.cdp(
                 "Runtime.evaluate",
@@ -494,11 +733,19 @@ mod platform {
                 self.subscription
                     .remove_DevToolsProtocolEventReceived(self.subscription_token)
             };
+            let core = self.view.webview();
+            unsafe {
+                let _ = core.remove_NavigationStarting(self.navigation_tokens[0]);
+                let _ = core.remove_SourceChanged(self.navigation_tokens[1]);
+                let _ = core.remove_NavigationCompleted(self.navigation_tokens[2]);
+            }
         }
     }
 }
 
 use platform::Native;
+#[path = "fixtures/native_credential_gate.rs"]
+mod credential_gate;
 
 fn marker_call(
     driver: &Native<'_>,
@@ -570,7 +817,7 @@ fn marker_diagnostics(
     result
 }
 
-fn exercise(view: &WebView, pump: Pump<'_>) {
+fn exercise(view: &WebView, ordinary_ipc: &AtomicUsize, pump: Pump<'_>) {
     let a = fixture_origin("LOW_NATIVE_MARKER_A");
     let b = fixture_origin("LOW_NATIVE_MARKER_B");
     let bad = fixture_origin("LOW_NATIVE_MARKER_BAD_CERT");
@@ -764,11 +1011,17 @@ fn exercise(view: &WebView, pump: Pump<'_>) {
     );
     assert_eq!(generic_read_or_fixture_mutation(view, "Array.from(document.querySelector('iframe').contentDocument.querySelectorAll('input')).map(e=>e.value)", pump), json!(["",""]));
 
+    credential_gate::exercise(&driver, ordinary_ipc, &a, &b, pump);
+
     // Certificate failures are a mandatory negative native gate, not a generic
     // page error that might accidentally conceal an unsupported TLS fixture.
     assert_eq!(
         driver.load(&format!("{bad}/"), pump),
         Load::CertificateRejected
+    );
+    assert!(
+        driver.stamp().is_none(),
+        "failed native TLS must not produce an eligible document"
     );
 }
 
@@ -779,7 +1032,19 @@ fn native_autofill_marker_gate() {
     gtk::init().unwrap();
     let root = tempfile::tempdir().unwrap();
     let mut context = wry::WebContext::new(Some(root.path().join("synthetic-profile")));
+    let ordinary_ipc = Arc::new(AtomicUsize::new(0));
+    let sink = ordinary_ipc.clone();
+    // Test-only discard sink: verify ordinary Wry IPC is received but never
+    // routed to the host credential gate. Production IPC is not modified.
     let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_ipc_handler(move |request| {
+            if serde_json::from_str::<Value>(request.body())
+                .ok()
+                .is_some_and(|value| value["cmd"] == "synthetic-credential-confirm")
+            {
+                sink.fetch_add(1, Ordering::SeqCst);
+            }
+        })
         .with_devtools(false)
         .with_visible(true)
         .with_bounds(wry::Rect {
@@ -804,7 +1069,7 @@ fn native_autofill_marker_gate() {
             )
             .unwrap();
         let view = builder.build_as_child(&window).unwrap();
-        exercise(&view, &mut || {
+        exercise(&view, &ordinary_ipc, &mut || {
             let _ = events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
         });
         drop(view);
@@ -841,7 +1106,7 @@ fn native_autofill_marker_gate() {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        exercise(&view, &mut || {
+        exercise(&view, &ordinary_ipc, &mut || {
             while gtk::events_pending() {
                 gtk::main_iteration_do(false);
             }

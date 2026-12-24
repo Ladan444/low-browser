@@ -1,6 +1,6 @@
 // Test-only synthetic marker transport; not a password delivery API.
 // Run these functions ONLY in an isolated top-level execution world.
-// They deliberately accept no username/password argument.
+// Marker and synthetic credential arguments only in this test fixture; never load it in production.
 (() => {
   const marker = 'LOW-SYNTHETIC-MARKER-ONLY';
   let pending = null;
@@ -93,17 +93,33 @@
     pending = {origin, href, nonce, refs, expires: performance.now()+15000};
     return true;
   };
-  globalThis.lowMarkerConfirm = (origin, href, nonce) => {
+  function consume(origin, href, nonce) {
     const attempt = pending;
     pending = null;
     if (!attempt || attempt.origin !== origin || attempt.href !== href
-        || attempt.nonce !== nonce || performance.now() >= attempt.expires) return false;
+        || attempt.nonce !== nonce || performance.now() >= attempt.expires) return null;
     const current = candidate(origin, href);
-    if (!current || Object.keys(current).some(key => current[key] !== attempt.refs[key])) return false;
+    if (!current || Object.keys(current).some(key => current[key] !== attempt.refs[key])) return null;
+    return current;
+  }
+  function fill(current, username, password) {
+    if (!current) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    // Fixed test marker only; no events, no click, no submit, no credential string.
-    setter.call(current.username, marker);
-    setter.call(current.password, marker);
+    setter.call(current.username, username);
+    setter.call(current.password, password);
     return true;
+  }
+  globalThis.lowMarkerConfirm = (origin, href, nonce) =>
+    fill(consume(origin, href, nonce), marker, marker);
+
+  // Research only: values are provided as typed arguments from the native
+  // test adapter (never interpolated into script source). The Rust fixture
+  // is the only caller and only supplies two fixed synthetic strings.
+  globalThis.lowSyntheticCredentialConfirm = (origin, href, nonce, username, password) => {
+    const current = consume(origin, href, nonce);
+    if (typeof username !== 'string' || typeof password !== 'string'
+        || username.length > 512 || password.length === 0 || password.length > 1024) return false;
+    // Do not dispatch input/change events, click, submit or return field values.
+    return fill(current, username, password);
   };
 })();
