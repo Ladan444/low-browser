@@ -18,6 +18,7 @@ http = "1"
 tempfile = "3"
 getrandom = "0.4"
 zeroize = "1"
+scraper = { version = "=0.25.0", default-features = false }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 winit = "0.30"

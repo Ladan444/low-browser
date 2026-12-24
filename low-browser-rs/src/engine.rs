@@ -104,6 +104,15 @@ impl TabView {
     }
 }
 
+struct PendingBookmarkImport {
+    instance: u64,
+    document: u64,
+    request: u64,
+    token: String,
+    expires: std::time::Instant,
+    plan: crate::bookmark_import::Plan,
+}
+
 pub struct Engine {
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub updater: Option<crate::update::Updater>,
@@ -117,6 +126,7 @@ pub struct Engine {
     panel: bool,
     vault: Option<crate::vault::Vault>,
     vault_ready: bool,
+    bookmark_import: Option<PendingBookmarkImport>,
     #[cfg(windows)]
     governor: adaptive::Governor,
     #[cfg(windows)]
@@ -415,6 +425,7 @@ impl Engine {
             panel: false,
             vault: None,
             vault_ready: false,
+            bookmark_import: None,
             #[cfg(windows)]
             governor: Default::default(),
             #[cfg(windows)]
@@ -777,6 +788,14 @@ impl Engine {
                 CommandOutcome::Done
             }
             AppEvent::Page(instance, loading) => {
+                if loading
+                    && self
+                        .bookmark_import
+                        .as_ref()
+                        .is_some_and(|p| p.instance == instance)
+                {
+                    self.bookmark_import = None;
+                }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(instance)) {
                     tab.loading = loading;
                     #[cfg(windows)]
@@ -848,6 +867,112 @@ impl Engine {
                 self.sync_chrome();
                 CommandOutcome::Done
             }
+        }
+    }
+
+    fn active_settings_document(&self) -> Option<(u64, u64)> {
+        let tab = self.active_tab()?;
+        if tab.loading {
+            return None;
+        }
+        let url = tab.view.as_ref()?.url().ok()?;
+        if url.trim_end_matches('/') != view_url("low://settings") {
+            return None;
+        }
+        Some((tab.instance, tab.document))
+    }
+
+    fn bookmark_reply(&self, function: &str, payload: &Value) {
+        if self.active_settings_document().is_none() {
+            return;
+        }
+        if let Some(view) = self.active_view() {
+            // The navigation may race the queued evaluation. Verify the actual
+            // JS location too, and expose no local data to a newly loaded site.
+            let expected = serde_json::to_string(&view_url("low://settings")).unwrap();
+            let script = format!(
+                r#"if(location.href.replace(/\/+$/,'')==={expected})window.{function}?.({payload})"#
+            );
+            let _ = view.evaluate_script(&script);
+        }
+    }
+
+    fn bookmark_import_command(&mut self, cmd: &str, msg: &Value) {
+        let Some((instance, document)) = self.active_settings_document() else {
+            self.bookmark_import = None;
+            return;
+        };
+        let request = msg["request"].as_u64().unwrap_or_default();
+        match cmd {
+            "bookmarks-import-cancel" => {
+                self.bookmark_import = None;
+            }
+            "bookmarks-import-preview" => {
+                self.bookmark_import = None;
+                let Some(raw) = msg["value"].as_str() else {
+                    return;
+                };
+                let existing = lock_store(&self.ctx.store).bookmarks().to_vec();
+                match crate::bookmark_import::make_plan(raw, &existing) {
+                    Ok(plan) => {
+                        let mut random = [0u8; 16];
+                        if getrandom::fill(&mut random).is_err() {
+                            self.bookmark_reply("lowBookmarkPreview",&json!({"request":request,"error":"Не удалось создать защищённое подтверждение импорта."}));
+                            return;
+                        }
+                        let token = random
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>();
+                        let info = crate::profiles::active_info();
+                        let label = if info.temporary {
+                            format!("{} · до закрытия", info.label)
+                        } else {
+                            info.label
+                        };
+                        self.bookmark_reply("lowBookmarkPreview",&json!({"request":request,"token":token,"profile":label,"preview":plan.preview()}));
+                        self.bookmark_import = Some(PendingBookmarkImport {
+                            instance,
+                            document,
+                            request,
+                            token,
+                            expires: std::time::Instant::now()
+                                + std::time::Duration::from_secs(300),
+                            plan,
+                        });
+                    }
+                    Err(error) => self.bookmark_reply(
+                        "lowBookmarkPreview",
+                        &json!({"request":request,"error":error.message()}),
+                    ),
+                }
+            }
+            "bookmarks-import-confirm" if msg["confirmed"] == true => {
+                let pending = self.bookmark_import.take().filter(|p| {
+                    p.instance == instance
+                        && p.document == document
+                        && p.request == request
+                        && std::time::Instant::now() < p.expires
+                        && msg["token"].as_str() == Some(p.token.as_str())
+                });
+                let Some(pending) = pending else {
+                    self.bookmark_reply("lowBookmarkResult",&json!({"request":request,"message":"Предпросмотр устарел. Выберите HTML-файл снова; ничего не изменено."}));
+                    return;
+                };
+                let result = lock_store(&self.ctx.store).import_bookmarks(&pending.plan.additions);
+                let message = match result {
+                    Ok(count) => {
+                        format!("Импортировано: {count}. Существующие закладки сохранены.")
+                    }
+                    Err(error) => error.to_owned(),
+                };
+                self.bookmark_reply(
+                    "lowBookmarkResult",
+                    &json!({"request":request,"message":message}),
+                );
+                self.sync_chrome();
+            }
+            _ => (),
         }
     }
 
@@ -1084,7 +1209,12 @@ impl Engine {
     }
 
     fn handle_ipc(&mut self, body: &str, chrome: bool, settings: bool) -> CommandOutcome {
-        if body.len() > 2 * 1024 * 1024 {
+        let ipc_limit = if settings {
+            8 * 1024 * 1024
+        } else {
+            2 * 1024 * 1024
+        };
+        if body.len() > ipc_limit {
             return CommandOutcome::Done;
         }
         let Ok(mut message) = serde_json::from_str::<Value>(body) else {
@@ -1108,6 +1238,15 @@ impl Engine {
             return CommandOutcome::Done;
         }
         if self.panel && (!chrome || !matches!(cmd, "energy" | "window" | "chrome-ready")) {
+            return CommandOutcome::Done;
+        }
+        if matches!(
+            cmd,
+            "bookmarks-import-preview" | "bookmarks-import-confirm" | "bookmarks-import-cancel"
+        ) {
+            if settings && !chrome {
+                self.bookmark_import_command(cmd, &message);
+            }
             return CommandOutcome::Done;
         }
         let value = message
@@ -1581,6 +1720,9 @@ pub fn title_fallback(url: &str) -> String {
 mod energy_webview_test;
 
 #[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
+#[path = "bookmark_import_webview_test.rs"]
+mod bookmark_import_webview_test;
+#[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
 #[path = "vault_webview_test.rs"]
 mod vault_webview_test;
 
@@ -1631,6 +1773,16 @@ mod tests {
         let formatted = format!("{:?}", AppEvent::Chrome("synthetic-secret".into()));
         assert!(!formatted.contains("synthetic-secret"));
         assert!(!root.path().join("vault-index-v1.json").exists());
+        for settings in [false, true] {
+            let _ = engine.handle_ipc(
+                r#"{"cmd":"bookmarks-import-confirm","confirmed":true,"request":1,"token":"fake"}"#,
+                false,
+                settings,
+            );
+            let _=engine.handle_ipc(r#"{"cmd":"bookmarks-import-preview","request":1,"value":"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL></DL>"}"#,false,settings);
+            assert!(engine.bookmark_import.is_none());
+            assert!(lock_store(&engine.ctx.store).bookmarks().is_empty());
+        }
     }
     #[test]
     fn custom_sidebar_width() {

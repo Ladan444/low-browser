@@ -366,6 +366,44 @@ impl Store {
         &self.disk.bookmarks
     }
 
+    /// Revalidate and merge rather than toggling or replacing existing items.
+    /// If the durable snapshot fails, roll back the entire import.
+    pub fn import_bookmarks(&mut self, incoming: &[Bookmark]) -> Result<usize, &'static str> {
+        use crate::bookmark_import::{clean_title, normalized_url, MAX_TOTAL};
+        let mut known: std::collections::HashSet<String> = self
+            .disk
+            .bookmarks
+            .iter()
+            .filter_map(|b| normalized_url(&b.url))
+            .collect();
+        let mut additions = Vec::new();
+        for bookmark in incoming {
+            let Some(url) = normalized_url(&bookmark.url) else {
+                continue;
+            };
+            if known.insert(url.clone()) {
+                additions.push(Bookmark {
+                    title: clean_title(&bookmark.title, &url),
+                    url,
+                });
+            }
+        }
+        if self.disk.bookmarks.len().saturating_add(additions.len()) > MAX_TOTAL {
+            return Err("Лимит закладок превышен; ничего не изменено.");
+        }
+        let original_len = self.disk.bookmarks.len();
+        let count = additions.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        self.disk.bookmarks.extend(additions);
+        if self.write_snapshot().is_err() {
+            self.disk.bookmarks.truncate(original_len);
+            return Err("Не удалось сохранить импорт; существующие закладки не изменены.");
+        }
+        Ok(count)
+    }
+
     pub fn is_bookmarked(&self, url: &str) -> bool {
         self.disk.bookmarks.iter().any(|b| b.url == url)
     }
@@ -471,6 +509,41 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bookmark_import_merges_idempotently_and_rolls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.json");
+        let mut store = Store::load_path(path.clone()).unwrap();
+        store.toggle_bookmark("Original", "https://existing.test/");
+        let links = vec![
+            Bookmark {
+                title: "New".into(),
+                url: "https://new.test".into(),
+            },
+            Bookmark {
+                title: "Overwrite?".into(),
+                url: "https://existing.test".into(),
+            },
+        ];
+        assert_eq!(store.import_bookmarks(&links).unwrap(), 1);
+        assert_eq!(store.import_bookmarks(&links).unwrap(), 0);
+        let reopened = Store::load_path(path.clone()).unwrap();
+        assert_eq!(reopened.bookmarks().len(), 2);
+        assert_eq!(reopened.bookmarks()[0].title, "Original");
+        // Force a failed atomic snapshot without deleting the prior data.
+        let before = std::fs::read(&path).unwrap();
+        let invalid_path = root.path().join("blocked");
+        std::fs::create_dir(&invalid_path).unwrap();
+        store.path = Some(invalid_path);
+        let new = vec![Bookmark {
+            title: "Another".into(),
+            url: "https://another.test".into(),
+        }];
+        assert!(store.import_bookmarks(&new).is_err());
+        assert_eq!(store.bookmarks().len(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
     #[test]
     fn old_layout_gets_widths_and_invalid_sizes_are_clamped() {
         let old: TabLayout = serde_json::from_str(r#"{"edge":"left","compact":false}"#).unwrap();

@@ -1,0 +1,14 @@
+<section id="bookmarkImport" class="appearance-editor">
+  <h2>ИМПОРТ / ЗАКЛАДКИ</h2>
+  <p>Выберите HTML-файл, экспортированный через менеджер закладок Chrome, Firefox или совместимого браузера. Все ссылки обрабатываются локально, без открытия страниц и передачи файла в сеть. Папки будут объединены в плоский список LOW; существующие закладки сохранятся.</p>
+  <p class="muted">До 2 МиБ и 2000 ссылок за раз. Импортируются только HTTP/HTTPS-адреса без логинов и паролей в URL. История, cookie и аккаунты не импортируются.</p>
+  <label for="bookmarkFile">HTML-экспорт закладок</label>
+  <input id="bookmarkFile" type="file" accept=".html,.htm,text/html">
+  <div id="bookmarkPreview" hidden>
+    <p id="bookmarkSummary" role="status"></p>
+    <ul id="bookmarkExamples" class="list"></ul>
+    <p class="muted">Показаны первые восемь новых записей. Сохранение произойдёт только после подтверждения.</p>
+    <div class="choices"><button id="bookmarkConfirm" type="button" disabled>[ ИМПОРТИРОВАТЬ ]</button><button id="bookmarkCancel" type="button">Отмена</button></div>
+  </div>
+  <p id="bookmarkImportStatus" role="status"></p>
+</section>

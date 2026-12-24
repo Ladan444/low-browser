@@ -10,6 +10,7 @@
 
 mod appearance;
 mod assets;
+mod bookmark_import;
 mod energy;
 mod engine;
 #[cfg(windows)]

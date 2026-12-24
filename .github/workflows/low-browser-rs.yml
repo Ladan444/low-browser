@@ -75,6 +75,16 @@ jobs:
           cargo test --locked native_vault_roundtrip -- --ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked native_vault_ui -- --ignored --test-threads=1
+      - name: Native WebKitGTK bookmark import UI
+        if: runner.os == 'Linux'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+      - name: Native WebView2 bookmark import UI
+        if: runner.os == 'Windows'
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
       - name: Native WebKitGTK profile storage isolation
         if: runner.os == 'Linux'
         working-directory: low-browser-rs

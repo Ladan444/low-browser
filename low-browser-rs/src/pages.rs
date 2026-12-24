@@ -258,6 +258,11 @@ fn page_settings(ctx: &PageCtx) -> String {
         }),
         include_str!("../assets/appearance.js"),
     );
+    let bookmark_import = format!(
+        "{}<script>{}</script>",
+        include_str!("../assets/bookmark-import.html"),
+        include_str!("../assets/bookmark-import.js")
+    );
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
     let content = format!(
@@ -306,6 +311,7 @@ fn page_settings(ctx: &PageCtx) -> String {
          <p>Диагностика: {list} доменов в активном словаре (встроенный и пользовательский). Пользовательский файл: <code>blocklist.txt</code> в каталоге данных. \
          Рекламные блоки скрываются автоматически и до загрузки страницы (насколько это позволяет системный движок).</p>\n\
          <div class=\"choices\"><button class=\"choice{active}\" onclick=\"send({{cmd:'set-block-ads', value:'{next}'}})\">БЛОКИРОВКА: {state}</button></div>\n\
+         {bookmark_import}\n\
          <h2>[ ДАННЫЕ ]</h2>\n\
          <div class=\"choices\">\n  \
            <button onclick=\"send({{cmd:'clear-history'}})\">ОЧИСТИТЬ ИСТОРИЮ</button>\n  \
@@ -314,6 +320,7 @@ fn page_settings(ctx: &PageCtx) -> String {
          </div>\n\
          <p class=\"muted small\">файл состояния: state.json в папке текущего постоянного профиля (см. about)</p>",
         profiles = profile_controls(),
+        bookmark_import = bookmark_import,
         engines = engine_html,
         themes = theme_html,
         appearance = appearance,

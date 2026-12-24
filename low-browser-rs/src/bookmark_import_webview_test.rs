@@ -1,0 +1,246 @@
+//! Native acceptance of the actual settings renderer, IPC routing and
+//! transactional bookmark store. Only synthetic HTML and a loopback site.
+use super::*;
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+struct Fixture {
+    url: String,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl Fixture {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let worker = std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0; 4096];
+                        let _ = stream.read(&mut buf);
+                        let body="<!doctype html><title>Synthetic ordinary site</title><p>Unprivileged fixture</p>";
+                        let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("fixture {e}"),
+                }
+            }
+        });
+        Self {
+            url,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn tick(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, pump: &mut impl FnMut()) {
+    pump();
+    for event in rx.try_iter() {
+        let _ = engine.handle_event(event);
+    }
+}
+fn until(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    condition: impl Fn(&Engine) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        tick(engine, rx, pump);
+        if condition(engine) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "native bookmark UI timed out");
+    }
+}
+fn drain(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, pump: &mut impl FnMut()) {
+    let deadline = Instant::now() + Duration::from_millis(750);
+    while Instant::now() < deadline {
+        tick(engine, rx, pump);
+    }
+}
+fn post(engine: &Engine, msg: Value) {
+    let json = serde_json::to_string(&msg.to_string()).unwrap();
+    engine
+        .active_view()
+        .unwrap()
+        .evaluate_script(&format!("window.ipc.postMessage({json})"))
+        .unwrap();
+}
+
+fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
+    let fixture = Fixture::new();
+    let path = root.join("state.json");
+    let mut store = Store::load_path(path.clone()).unwrap();
+    store.set_homepage("low://settings");
+    store.toggle_bookmark("Original", "https://fixture.invalid/existing");
+    let (tx, rx) = mpsc::channel();
+    let proxy = Arc::new(move |event| {
+        let _ = tx.send(event);
+    });
+    let mut engine =
+        Engine::with_store(spawner, "native import fixture".into(), proxy, store, root);
+    engine.start(1100., 760.).unwrap();
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_settings_document().is_some()
+    });
+    let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
+        <DT><A HREF="https://fixture.invalid/existing">Overwriting is forbidden</A>
+        <DT><A HREF="https://fixture.invalid/new">New &amp; useful</A>
+        <DT><A HREF="javascript:alert(1)">Unsafe</A>
+        </DL><p>"#;
+    let encoded = serde_json::to_string(html).unwrap();
+    // Feed the actual settings file handler (a synthetic File only). The JS
+    // calls its real native preview IPC; it never loads this HTML as a page.
+    engine.active_view().unwrap().evaluate_script(&format!(r#"
+        (()=>{{const dt=new DataTransfer();dt.items.add(new File([{encoded}],'synthetic-bookmarks.html',{{type:'text/html'}}));
+        const field=document.getElementById('bookmarkFile');field.files=dt.files;field.dispatchEvent(new Event('change',{{bubbles:true}}));}})()
+    "#)).unwrap();
+    until(&mut engine, &rx, &mut pump, |e| e.bookmark_import.is_some());
+    let plan = engine.bookmark_import.as_ref().unwrap();
+    assert_eq!(plan.plan.additions.len(), 1);
+    assert_eq!(plan.plan.duplicates, 1);
+    assert_eq!(plan.plan.skipped, 1);
+    let request = plan.request;
+    let token = plan.token.clone();
+    assert_eq!(
+        lock_store(&engine.ctx.store).bookmarks().len(),
+        1,
+        "preview must not write"
+    );
+    post(&engine, json!({"cmd":"bookmarks-import-cancel"}));
+    until(&mut engine, &rx, &mut pump, |e| e.bookmark_import.is_none());
+    post(
+        &engine,
+        json!({"cmd":"bookmarks-import-confirm","request":request,"token":token,"confirmed":true}),
+    );
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        lock_store(&engine.ctx.store).bookmarks().len(),
+        1,
+        "cancelled token cannot write"
+    );
+    // Confirm only a fresh preview through the actual native settings IPC.
+    post(
+        &engine,
+        json!({"cmd":"bookmarks-import-preview","request":2,"value":html}),
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.bookmark_import.as_ref().is_some_and(|p| p.request == 2)
+    });
+    let token = engine.bookmark_import.as_ref().unwrap().token.clone();
+    post(
+        &engine,
+        json!({"cmd":"bookmarks-import-confirm","request":2,"token":token,"confirmed":true}),
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        lock_store(&e.ctx.store).bookmarks().len() == 2
+    });
+    assert_eq!(
+        Store::load_path(path.clone()).unwrap().bookmarks()[0].title,
+        "Original"
+    );
+    assert_eq!(
+        Store::load_path(path.clone()).unwrap().bookmarks()[1].title,
+        "New & useful"
+    );
+    // A real ordinary page cannot call privileged import or vault commands,
+    // even with a token previously returned to a settings document.
+    engine.navigate_url(fixture.url.clone());
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+            && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(fixture.url.as_str())
+    });
+    post(
+        &engine,
+        json!({"cmd":"bookmarks-import-preview","request":3,"value":html}),
+    );
+    post(
+        &engine,
+        json!({"cmd":"bookmarks-import-confirm","request":2,"token":token,"confirmed":true}),
+    );
+    post(&engine, json!({"cmd":"vault","action":"open"}));
+    drain(&mut engine, &rx, &mut pump);
+    assert!(engine.bookmark_import.is_none());
+    assert!(engine.vault.is_none());
+    assert_eq!(Store::load_path(path).unwrap().bookmarks().len(), 2);
+    #[cfg(windows)]
+    let exit = engine.browser_exit();
+    drop(engine);
+    #[cfg(windows)]
+    assert!(
+        exit.wait(Duration::from_secs(30), &mut pump),
+        "native fixture normal shutdown"
+    );
+}
+
+#[test]
+#[ignore = "requires native WebView2/WebKitGTK desktop; all data is synthetic"]
+fn native_bookmark_import_ui() {
+    let root = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    {
+        use winit::{
+            event_loop::EventLoop,
+            platform::{pump_events::EventLoopExtPumpEvents, windows::EventLoopBuilderExtWindows},
+            window::Window,
+        };
+        let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        #[allow(deprecated)]
+        let window = events
+            .create_window(
+                Window::default_attributes()
+                    .with_title("LOW bookmark import fixture")
+                    .with_visible(false),
+            )
+            .unwrap();
+        std::fs::create_dir_all(root.path().join("native/sites")).unwrap();
+        std::fs::create_dir_all(root.path().join("native/chrome")).unwrap();
+        let spawner = crate::backend_winit::test_spawner(window, root.path().join("native"));
+        exercise(spawner, root.path(), || {
+            let _ = events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
+        });
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        gtk::init().unwrap();
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let fixed = gtk::Fixed::new();
+        window.add(&fixed);
+        window.show_all();
+        let spawner = crate::backend_linux::test_spawner(fixed, root.path().join("native"));
+        exercise(spawner, root.path(), || {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        window.close();
+    }
+}
