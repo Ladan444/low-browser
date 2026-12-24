@@ -17,6 +17,7 @@ mod engine;
 mod meter;
 mod model;
 mod pages;
+mod password_import;
 mod privacy;
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod profile_webview_test;

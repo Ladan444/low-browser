@@ -283,14 +283,38 @@ impl Vault {
         Ok(rows)
     }
 
-    pub fn add(&mut self, url: &str, username: &str, password: &str) -> VResult<String> {
-        if self.index.ids.len() >= MAX_RECORDS {
-            return Err(VaultError::Limit);
-        }
+    pub fn remaining(&self) -> usize {
+        MAX_RECORDS.saturating_sub(self.index.ids.len())
+    }
+
+    pub fn validate_candidate(&self, url: &str, username: &str, password: &str) -> VResult<String> {
         if username.len() > 512 || password.is_empty() || password.len() > 1024 {
             return Err(VaultError::Invalid);
         }
         let origin = normalize_origin(url)?;
+        // Use the exact record encoding with a placeholder of the same ID
+        // length, including UTF-8/escaping overhead and profile binding.
+        let record = Record {
+            version: 1,
+            profile: self.profile.clone(),
+            namespace: self.index.namespace.clone(),
+            id: "00000000000000000000000000000000".into(),
+            origin: origin.clone(),
+            username: username.into(),
+            password: password.into(),
+        };
+        let bytes = Zeroizing::new(serde_json::to_vec(&record).map_err(|_| VaultError::Invalid)?);
+        if bytes.len() > MAX_SECRET {
+            return Err(VaultError::Invalid);
+        }
+        Ok(origin)
+    }
+
+    pub fn add(&mut self, url: &str, username: &str, password: &str) -> VResult<String> {
+        if self.index.ids.len() >= MAX_RECORDS {
+            return Err(VaultError::Limit);
+        }
+        let origin = self.validate_candidate(url, username, password)?;
         let id = random_id()?;
         if self.index.ids.contains(&id) || self.backend.get(&self.index.namespace, &id)?.is_some() {
             return Err(VaultError::Unavailable);
@@ -384,6 +408,7 @@ mod tests {
     struct Fake {
         values: Rc<RefCell<HashMap<(String, String), Vec<u8>>>>,
         fail: Rc<Cell<bool>>,
+        put_budget: Rc<Cell<Option<usize>>>,
     }
     impl SecretBackend for Fake {
         fn get(&self, ns: &str, id: &str) -> VResult<Option<Zeroizing<Vec<u8>>>> {
@@ -400,6 +425,12 @@ mod tests {
         fn put(&self, ns: &str, id: &str, value: &[u8]) -> VResult<()> {
             if self.fail.get() {
                 return Err(VaultError::Unavailable);
+            }
+            if let Some(budget) = self.put_budget.get() {
+                if budget == 0 {
+                    return Err(VaultError::Unavailable);
+                }
+                self.put_budget.set(Some(budget - 1));
             }
             self.values
                 .borrow_mut()
@@ -496,6 +527,34 @@ mod tests {
         reopened.delete(&id, "https://example.test").unwrap();
         assert!(reopened.list().unwrap().is_empty());
         assert!(backend.values.borrow().is_empty());
+    }
+
+    #[test]
+    fn csv_preview_is_read_only_and_partial_os_failure_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Fake::default();
+        let mut vault = Vault::open(root.path(), "work", false, Box::new(backend.clone())).unwrap();
+        let csv="url,username,password\nhttps://fixture.invalid,first,first-synthetic\nhttps://fixture.invalid,second,second-synthetic\nhttps://fixture.invalid,third,third-synthetic\n";
+        let plan = crate::password_import::prepare(csv, &vault).unwrap();
+        assert_eq!(plan.preview().additions, 3);
+        assert!(backend.values.borrow().is_empty());
+        assert!(!root.path().join(INDEX).exists());
+        backend.put_budget.set(Some(1));
+        let result = serde_json::to_value(plan.apply(&mut vault)).unwrap();
+        assert_eq!(result["imported"], 1);
+        assert_eq!(result["unconfirmed"], 1);
+        assert_eq!(result["not_attempted"], 1);
+        let rows = vault.list().unwrap();
+        assert_eq!(rows.iter().filter(|r| r.available).count(), 1);
+        let raw = fs::read_to_string(root.path().join(INDEX)).unwrap();
+        assert!(
+            !raw.contains("fixture.invalid")
+                && !raw.contains("first-synthetic")
+                && !raw.contains("second-synthetic")
+        );
+        let retry = crate::password_import::prepare(csv, &vault).unwrap();
+        assert_eq!(retry.preview().duplicates, 1);
+        assert_eq!(retry.preview().additions, 2);
     }
 
     #[test]

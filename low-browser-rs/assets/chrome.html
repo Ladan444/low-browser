@@ -228,6 +228,17 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     <label>Пароль <input name="password" type="password" required maxlength="1024" autocomplete="new-password"></label>
     <button type="submit">Сохранить</button>
   </form>
+  <section id="vaultImport">
+    <h3>Импорт CSV Chrome / Firefox</h3>
+    <p>Экспорт CSV содержит незашифрованные пароли. Не отправляйте его по сети и удалите исходный файл самостоятельно после успешного импорта. LOW не копирует файл; создаёт только записи в системном хранилище после подтверждения.</p>
+    <label>Выбрать локальный CSV <input id="vaultCsv" type="file" accept=".csv,text/csv"></label>
+    <small>До 256 КиБ / 512 строк. В хранилище до 128 записей. Дубликаты по точному origin и имени пользователя пропускаются; существующие записи не заменяются. Предпросмотр содержит только количество записей.</small>
+    <p id="vaultCsvStatus" role="status"></p>
+    <div id="vaultCsvPreview" hidden>
+      <button id="vaultCsvConfirm" type="button" disabled>[ ИМПОРТИРОВАТЬ ПАРОЛИ ]</button>
+      <button id="vaultCsvCancel" type="button">Отмена</button>
+    </div>
+  </section>
   <p id="vaultStatus" role="status"></p>
   <div id="vaultRows" aria-label="Сохранённые записи"></div>
   <div id="vaultReveal" aria-label="Пароль, открыт на 10 секунд" hidden></div>
@@ -256,7 +267,48 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     clearTimeout(vaultTimer);vaultReveal.textContent='';vaultReveal.hidden=true;
     vaultForm.elements.password.value='';
   }
-  window.lowVaultClear=()=>{hideSecret();vaultRows.replaceChildren();vaultForm.reset();vaultStatus.textContent='';};
+  const csvFile=document.getElementById('vaultCsv'), csvPreview=document.getElementById('vaultCsvPreview');
+  const csvStatus=document.getElementById('vaultCsvStatus'), csvConfirm=document.getElementById('vaultCsvConfirm');
+  let csvGeneration=0,csvToken=null;
+  function clearCsv(){csvToken=null;csvPreview.hidden=true;csvConfirm.disabled=true;csvFile.value='';}
+  function cancelCsv(){csvGeneration++;clearCsv();csvStatus.textContent='Импорт CSV отменён.';vaultSend('password-import-cancel');}
+  csvFile.addEventListener('change',async()=>{
+    const selected=csvFile.files[0],current=++csvGeneration;
+    clearCsv();vaultSend('password-import-cancel');csvStatus.textContent='';
+    if(!selected)return;
+    if(selected.size>256*1024){csvStatus.textContent='CSV превышает 256 КиБ.';return;}
+    csvStatus.textContent='Локальный разбор CSV…';
+    try{
+      const data=new TextDecoder('utf-8',{fatal:true}).decode(await selected.arrayBuffer());
+      if(current!==csvGeneration||!vault.open)return;
+      vaultSend('password-import-preview',{request:current,csv:data});
+      setTimeout(()=>{if(current===csvGeneration&&csvStatus.textContent==='Локальный разбор CSV…'){cancelCsv();csvStatus.textContent='Предпросмотр не получен. Выберите файл снова.';}},30000);
+    }catch(error){if(current===csvGeneration)csvStatus.textContent='Не удалось прочитать UTF-8 CSV.';}
+  });
+  window.lowVaultCsvPreview=data=>{
+    if(!vault.open||data.request!==csvGeneration)return;
+    clearCsv();
+    if(data.error){csvStatus.textContent=String(data.error);return;}
+    const v=data.preview;
+    csvToken=data.token;csvPreview.hidden=false;csvConfirm.disabled=!csvToken||v.additions===0;
+    csvStatus.textContent='Профиль: '+data.profile+' · Новых: '+v.additions+' · Дубликатов: '+v.duplicates+' · Пропущено: '+v.skipped+' · Подтвердите в течение 2 минут.';
+  };
+  window.lowVaultCsvResult=data=>{
+    if(!vault.open||data.request!==csvGeneration)return;
+    clearCsv();const r=data.result;
+    csvStatus.textContent='Импортировано: '+r.imported+' · Дубликатов: '+r.duplicates+' · Пропущено: '+r.skipped+' · Не подтверждено: '+r.unconfirmed+' · Не начато: '+r.not_attempted+(r.error?' · '+r.error:'');
+  };
+  window.lowVaultCsvExpired=request=>{
+    if(request===csvGeneration&&vault.open){clearCsv();csvStatus.textContent='Предпросмотр истёк; парольные данные удалены из очереди.';}
+  };
+  csvConfirm.addEventListener('click',e=>{
+    if(!e.isTrusted||!csvToken)return;
+    csvConfirm.disabled=true;
+    vaultSend('password-import-confirm',{request:csvGeneration,token:csvToken,confirmed:true});
+    csvToken=null;
+  });
+  document.getElementById('vaultCsvCancel').addEventListener('click',cancelCsv);
+  window.lowVaultClear=()=>{hideSecret();clearCsv();csvGeneration++;csvStatus.textContent='';vaultRows.replaceChildren();vaultForm.reset();vaultStatus.textContent='';};
   window.lowVaultStatus=text=>{if(vault.open)vaultStatus.textContent=String(text);};
   window.lowVaultReveal=secret=>{
     if(!vault.open || typeof secret!=='string') return;
@@ -297,8 +349,8 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     vaultSend('add',{origin:values.origin.value.trim(),username:values.username.value,password:values.password.value});
     hideSecret();vaultForm.reset();
   });
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)hideSecret();});
-  window.addEventListener('blur',hideSecret);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){hideSecret();if(csvToken)cancelCsv();}});
+  window.addEventListener('blur',()=>{hideSecret();if(csvToken)cancelCsv();});
   function renderVault(state){
     document.getElementById('vaultOpen').hidden=!state.vaultAvailable;
     if(state.vaultOpen && !vault.open){vault.showModal();vaultSend('list');}

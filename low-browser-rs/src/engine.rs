@@ -104,6 +104,14 @@ impl TabView {
     }
 }
 
+struct PendingPasswordImport {
+    token: String,
+    request: u64,
+    expires: std::time::Instant,
+    plan: crate::password_import::Plan,
+    _timer_cancel: std::sync::mpsc::Sender<()>,
+}
+
 struct PendingBookmarkImport {
     instance: u64,
     document: u64,
@@ -126,6 +134,7 @@ pub struct Engine {
     panel: bool,
     vault: Option<crate::vault::Vault>,
     vault_ready: bool,
+    password_import: Option<PendingPasswordImport>,
     bookmark_import: Option<PendingBookmarkImport>,
     #[cfg(windows)]
     governor: adaptive::Governor,
@@ -425,6 +434,7 @@ impl Engine {
             panel: false,
             vault: None,
             vault_ready: false,
+            password_import: None,
             bookmark_import: None,
             #[cfg(windows)]
             governor: Default::default(),
@@ -835,6 +845,18 @@ impl Engine {
             AppEvent::Ipc(id, body) if self.active_tab().is_some_and(|t| t.owns(id)) => {
                 self.handle_ipc(&body, false, false)
             }
+            AppEvent::VaultImportExpired(token) => {
+                if self
+                    .password_import
+                    .as_ref()
+                    .is_some_and(|p| p.token == token)
+                {
+                    if let Some(pending) = self.password_import.take() {
+                        self.vault_send("lowVaultCsvExpired", &pending.request);
+                    }
+                }
+                CommandOutcome::Done
+            }
             AppEvent::Chrome(body) => {
                 let body = zeroize::Zeroizing::new(body);
                 self.handle_ipc(&body, true, false)
@@ -997,8 +1019,94 @@ impl Engine {
         }
     }
 
+    fn password_import_command(&mut self, action: &str, msg: &Value) {
+        if action == "password-import-cancel" {
+            self.password_import = None;
+            return;
+        }
+        let Some(vault) = self.vault.as_mut() else {
+            self.password_import = None;
+            return;
+        };
+        let request = msg["request"].as_u64().unwrap_or_default();
+        match action {
+            "password-import-preview" => {
+                self.password_import = None;
+                let Some(raw) = msg["csv"].as_str() else {
+                    return;
+                };
+                match crate::password_import::prepare(raw, vault) {
+                    Ok(plan) => {
+                        let mut random = [0u8; 16];
+                        if getrandom::fill(&mut random).is_err() {
+                            self.vault_send("lowVaultCsvPreview",&json!({"request":request,"error":"Не удалось создать подтверждение импорта."}));
+                            return;
+                        }
+                        let token = random
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>();
+                        let info = crate::profiles::active_info();
+                        self.vault_send("lowVaultCsvPreview",&json!({"request":request,"token":token,"profile":info.label,"preview":plan.preview()}));
+                        let expiry = std::time::Duration::from_secs(120);
+                        let proxy = Arc::clone(&self.ctx.proxy);
+                        let timer_token = token.clone();
+                        let (timer_cancel, timer_wait) = std::sync::mpsc::channel::<()>();
+                        std::thread::spawn(move || {
+                            // Dropping a cancelled/confirmed pending plan
+                            // immediately disconnects the timer; no sleeper
+                            // accumulation while repeatedly picking files.
+                            if matches!(
+                                timer_wait.recv_timeout(expiry),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            ) {
+                                proxy(AppEvent::VaultImportExpired(timer_token));
+                            }
+                        });
+                        self.password_import = Some(PendingPasswordImport {
+                            token,
+                            request,
+                            expires: std::time::Instant::now() + expiry,
+                            plan,
+                            _timer_cancel: timer_cancel,
+                        });
+                    }
+                    Err(error) => self.vault_send(
+                        "lowVaultCsvPreview",
+                        &json!({"request":request,"error":error.message()}),
+                    ),
+                }
+            }
+            "password-import-confirm" if msg["confirmed"] == true => {
+                let pending = self.password_import.take().filter(|p| {
+                    p.request == request
+                        && std::time::Instant::now() < p.expires
+                        && msg["token"].as_str() == Some(p.token.as_str())
+                });
+                let Some(pending) = pending else {
+                    self.vault_send("lowVaultCsvPreview",&json!({"request":request,"error":"Предпросмотр устарел. Выберите CSV снова; ничего не сохранено."}));
+                    return;
+                };
+                let result = pending.plan.apply(vault);
+                self.vault_rows();
+                self.vault_send(
+                    "lowVaultCsvResult",
+                    &json!({"request":request,"result":result}),
+                );
+            }
+            _ => (),
+        }
+    }
+
     fn vault_command(&mut self, msg: &Value) {
         let action = msg["action"].as_str().unwrap_or_default();
+        if matches!(
+            action,
+            "password-import-preview" | "password-import-confirm" | "password-import-cancel"
+        ) {
+            self.password_import_command(action, msg);
+            return;
+        }
         if action == "open" && self.vault.is_none() {
             if !self.vault_ready {
                 return;
@@ -1022,6 +1130,7 @@ impl Engine {
             return;
         }
         if action == "close" && self.vault.take().is_some() {
+            self.password_import = None;
             self.vault_send("lowVaultClear", &true);
             self.resize_active();
             if let Some(view) = self.active_view() {
@@ -1227,7 +1336,7 @@ impl Engine {
             }
             // Wipe known sensitive fields before releasing parsed IPC storage.
             use zeroize::Zeroize;
-            for key in ["password", "username", "origin"] {
+            for key in ["password", "username", "origin", "csv"] {
                 if let Some(Value::String(value)) = message.get_mut(key) {
                     value.zeroize();
                 }

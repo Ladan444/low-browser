@@ -15,6 +15,7 @@ pub enum AppEvent {
     #[cfg(windows)]
     Suspended(u64, u64, bool),
     Chrome(String),
+    VaultImportExpired(String),
     #[cfg(all(windows, target_arch = "x86_64"))]
     Update(crate::update::State),
     Settings(u64, String),
@@ -30,6 +31,7 @@ impl std::fmt::Debug for AppEvent {
         f.write_str(match self {
             Self::Ipc(..) => "Ipc([redacted])",
             Self::Chrome(..) => "Chrome([redacted])",
+            Self::VaultImportExpired(..) => "VaultImportExpired",
             Self::Settings(..) => "Settings([redacted])",
             Self::Page(..) => "Page",
             Self::Download(..) => "Download",

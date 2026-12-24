@@ -157,6 +157,84 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     );
     drain(&mut engine, &rx, &mut pump);
     assert!(engine.vault.as_ref().unwrap().list().unwrap().is_empty());
+    // Actual privileged file-input handling with a synthetic browser export,
+    // a count-only preview, cancellation and a one-time native confirmation.
+    let csv="name,url,username,password,note\r\nOne,https://csv-fixture.invalid/path,csv-user,csv-synthetic-secret,ignored\r\nDuplicate,https://csv-fixture.invalid/another,csv-user,duplicate-secret,ignored\r\nTwo,https://csv-fixture.invalid,second-user,second-synthetic-secret,ignored\r\nBad,file:///tmp/file,nobody,synthetic,ignored\r\n";
+    let encoded = serde_json::to_string(csv).unwrap();
+    engine.chrome.as_ref().unwrap().evaluate_script(&format!(r#"
+       (()=>{{const dt=new DataTransfer();dt.items.add(new File([{encoded}],'synthetic.csv',{{type:'text/csv'}}));
+       const input=document.getElementById('vaultCsv'); input.files=dt.files;input.dispatchEvent(new Event('change',{{bubbles:true}}));}})()
+    "#)).unwrap();
+    until(&mut engine, &rx, &mut pump, |e| e.password_import.is_some());
+    let pending = engine.password_import.as_ref().unwrap();
+    assert_eq!(pending.plan.preview().additions, 2);
+    assert_eq!(pending.plan.preview().duplicates, 1);
+    assert_eq!(pending.plan.preview().skipped, 1);
+    let request = pending.request;
+    let token = pending.token.clone();
+    assert!(
+        engine.vault.as_ref().unwrap().list().unwrap().is_empty(),
+        "CSV preview must not save passwords"
+    );
+    assert_eq!(evaluate_chrome(&mut engine,&rx,&mut pump,"!document.getElementById('vaultCsvStatus').textContent.includes('csv-synthetic-secret')&&!document.getElementById('vaultCsvStatus').textContent.includes('csv-user')"),Value::Bool(true));
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"password-import-cancel"}),
+    );
+    until(&mut engine, &rx, &mut pump, |e| e.password_import.is_none());
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"password-import-confirm","request":request,"token":token,"confirmed":true}),
+    );
+    drain(&mut engine, &rx, &mut pump);
+    assert!(
+        engine.vault.as_ref().unwrap().list().unwrap().is_empty(),
+        "cancelled CSV token must not write"
+    );
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"password-import-preview","request":42,"csv":csv}),
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.password_import.as_ref().is_some_and(|p| p.request == 42)
+    });
+    let token = engine.password_import.as_ref().unwrap().token.clone();
+    post(
+        engine.chrome.as_ref().unwrap(),
+        json!({"cmd":"vault","action":"password-import-confirm","request":42,"token":token,"confirmed":true}),
+    );
+    drain(&mut engine, &rx, &mut pump);
+    let rows = serde_json::to_value(engine.vault.as_ref().unwrap().list().unwrap()).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    let index = std::fs::read_to_string(dir.join("vault-index-v1.json")).unwrap();
+    assert!(
+        !index.contains("csv-fixture")
+            && !index.contains("csv-user")
+            && !index.contains("synthetic-secret")
+    );
+    for row in rows.as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let origin = row["origin"].as_str().unwrap();
+        let username = row["username"].as_str().unwrap();
+        let expected = if username == "csv-user" {
+            "csv-synthetic-secret"
+        } else {
+            "second-synthetic-secret"
+        };
+        let correct = engine
+            .vault
+            .as_ref()
+            .unwrap()
+            .reveal(id, origin)
+            .is_ok_and(|s| s.as_str() == expected);
+        assert!(correct, "CSV credential did not round-trip in OS store");
+        post(
+            engine.chrome.as_ref().unwrap(),
+            json!({"cmd":"vault","action":"delete","id":id,"origin":origin,"confirmed":true}),
+        );
+        drain(&mut engine, &rx, &mut pump);
+    }
+    assert!(engine.vault.as_ref().unwrap().list().unwrap().is_empty());
     post(
         engine.chrome.as_ref().unwrap(),
         json!({"cmd":"vault","action":"close"}),
