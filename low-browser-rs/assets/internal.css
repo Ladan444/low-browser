@@ -60,6 +60,11 @@ input[type=checkbox], input[type=range] { accent-color:var(--accent); }
 .home-greeting { margin:0; color:var(--fg); font-size:13px; overflow-wrap:anywhere; min-width:0; }
 .home-greeting-row button { padding:2px 6px; border-color:var(--line-soft); background:transparent; color:var(--muted); font-size:11px; }
 .home-greeting-row button:hover { color:var(--fg); border-color:var(--focus); }
+.home-clock { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin-top:12px; padding:8px 0 0; border-top:1px solid var(--line-soft); min-width:0; }
+.home-clock[hidden] { display:none; }
+.home-clock-time { color:var(--fg); font-size:clamp(20px,3vw,26px); line-height:1; font-variant-numeric:tabular-nums; }
+.home-clock div { color:var(--muted); font-size:11px; min-width:0; overflow-wrap:anywhere; }
+.home-clock small { display:block; font-size:10px; }
 .home-dev-signature { color:var(--muted); margin:10px 0 0; font-size:11px; overflow-wrap:anywhere; }
 .quick { display:flex; flex-wrap:wrap; gap:6px 14px; margin:14px 0 24px; }
 .quick a { color:var(--fg); font-size:12px; }

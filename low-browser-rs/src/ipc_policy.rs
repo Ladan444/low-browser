@@ -29,7 +29,7 @@ pub fn page_source(url: &str, windows: bool) -> Source {
         "settings" => Source::Settings,
         "bookmarks" => Source::Bookmarks,
         "history" => Source::History,
-        "about" | "help" | "keys" | "404" | "energy" => Source::Internal,
+        "about" | "help" | "keys" | "404" | "energy" | "player" => Source::Internal,
         _ => Source::Untrusted,
     }
 }
@@ -79,6 +79,7 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "tab-layout"
                 | "set-theme"
                 | "set-bookmark-bar"
+                | "set-home-clock"
                 | "set-custom-theme"
                 | "reset-custom-theme"
                 | "set-ascii-art"
@@ -160,6 +161,7 @@ pub fn internal_init_script(token: &str, windows: bool) -> String {
         "keys",
         "404",
         "energy",
+        "player",
     ]
     .iter()
     .flat_map(|p| [format!("{prefix}{p}"), format!("{prefix}{p}/")])

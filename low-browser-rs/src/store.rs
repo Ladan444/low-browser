@@ -87,8 +87,10 @@ pub struct Settings {
     pub block_ads: bool,
     #[serde(default)]
     pub layout: TabLayout,
-    #[serde(default, deserialize_with = "read_bookmark_bar")]
+    #[serde(default, deserialize_with = "read_optional_bool")]
     pub bookmark_bar: bool,
+    #[serde(default, deserialize_with = "read_optional_bool")]
+    pub home_clock: bool,
     #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
     #[serde(default, deserialize_with = "read_palette")]
@@ -101,7 +103,7 @@ pub struct Settings {
     pub power: crate::energy::Budget,
 }
 
-fn read_bookmark_bar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+fn read_optional_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)?
         .as_bool()
         .unwrap_or(false))
@@ -167,6 +169,7 @@ impl Default for Settings {
             block_ads: true,
             layout: TabLayout::default(),
             bookmark_bar: false,
+            home_clock: false,
             theme: Theme::default(),
             custom_palette: None,
             ascii_art: None,
@@ -403,6 +406,17 @@ impl Store {
 
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.disk.bookmarks
+    }
+
+    pub fn set_home_clock(&mut self, enabled: bool) -> bool {
+        let old = self.disk.settings.home_clock;
+        self.disk.settings.home_clock = enabled;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_clock = old;
+            false
+        }
     }
 
     pub fn set_bookmark_bar(&mut self, enabled: bool) -> bool {
@@ -700,6 +714,42 @@ mod tests {
         assert!(!Store::load_path(b.path().join(FILE_NAME))
             .unwrap()
             .is_bookmarked("https://example.org/"));
+        a.close().unwrap();
+        b.close().unwrap();
+    }
+
+    #[test]
+    fn home_clock_defaults_off_and_persists_only_in_its_profile() {
+        use crate::profiles::{ProfileSession, Selection};
+        let root = tempfile::tempdir().unwrap();
+        let a = ProfileSession::open(root.path(), Selection::Named("clock-a".into())).unwrap();
+        let b = ProfileSession::open(root.path(), Selection::Named("clock-b".into())).unwrap();
+        let ap = a.path().join(FILE_NAME);
+        let bp = b.path().join(FILE_NAME);
+        let mut sa = Store::load_path(ap.clone()).unwrap();
+        let sb = Store::load_path(bp.clone()).unwrap();
+        assert!(!sa.settings().home_clock && !sb.settings().home_clock);
+        sa.toggle_bookmark("Original", "https://example.test/");
+        assert!(sa.set_home_clock(true));
+        drop(sa);
+        drop(sb);
+        let mut sa = Store::load_path(ap.clone()).unwrap();
+        assert!(sa.settings().home_clock);
+        assert!(sa.is_bookmarked("https://example.test/"));
+        assert!(!Store::load_path(bp).unwrap().settings().home_clock);
+        assert!(sa.set_home_clock(false));
+        drop(sa);
+        assert!(!Store::load_path(ap).unwrap().settings().home_clock);
+        let legacy = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true}"#,
+        )
+        .unwrap();
+        assert!(!legacy.home_clock);
+        let malformed = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true,"home_clock":"true"}"#,
+        )
+        .unwrap();
+        assert!(!malformed.home_clock);
         a.close().unwrap();
         b.close().unwrap();
     }

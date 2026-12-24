@@ -362,6 +362,100 @@ fn assert_bookmark_bar(
     assert_eq!(lock_store(&engine.ctx.store).bookmarks().len(), 1);
 }
 
+fn assert_home_clock(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    path: &std::path::Path,
+) {
+    choose_settings_section(engine, rx, pump, "home");
+    assert_eq!(
+        evaluate_active(
+            engine,
+            rx,
+            pump,
+            "document.getElementById('home-clock-setting').checked"
+        ),
+        Value::Bool(false)
+    );
+    let toggle = "document.getElementById('home-clock-setting').click();true";
+    assert_eq!(evaluate_active(engine, rx, pump, toggle), Value::Bool(true));
+    until(engine, rx, pump, "home clock persisted on", |e| {
+        lock_store(&e.ctx.store).settings().home_clock
+    });
+    assert!(
+        Store::load_path(path.to_path_buf())
+            .unwrap()
+            .settings()
+            .home_clock
+    );
+    use crate::ipc_policy::Source;
+    for source in [
+        Source::Chrome,
+        Source::Untrusted,
+        Source::Home,
+        Source::Bookmarks,
+        Source::History,
+        Source::Internal,
+        Source::Shortcut,
+    ] {
+        engine.handle_ipc(r#"{"cmd":"set-home-clock","value":false}"#, source);
+        assert!(lock_store(&engine.ctx.store).settings().home_clock);
+    }
+    let settings_id = engine.active;
+    let home = engine.spawn_tab("low://home", 1100., 760.).unwrap();
+    until(engine, rx, pump, "clock home loaded", |e| {
+        e.active_tab().is_some_and(|t| t.id == home && !t.loading)
+    });
+    drain(engine, rx, pump);
+    assert_eq!(
+        evaluate_active(
+            engine,
+            rx,
+            pump,
+            r#"(() => {const e=document.getElementById('home-clock');return !!e&&!e.hidden&&/^\d{2}:\d{2}$/.test(document.getElementById('home-clock-time').textContent)&&/^\d{4}-\d{2}-\d{2}$/.test(document.getElementById('home-clock-date').getAttribute('datetime'))&&typeof window.lowHomeClockPolicy==='function';})()"#
+        ),
+        Value::Bool(true)
+    );
+    // Settings is not the active source while ordinary home content is shown.
+    engine.handle_ipc(
+        r#"{"cmd":"set-home-clock","value":false}"#,
+        Source::Settings,
+    );
+    assert!(lock_store(&engine.ctx.store).settings().home_clock);
+    engine.switch_tab(settings_id);
+    until(engine, rx, pump, "settings after clock home", |e| {
+        e.active_settings_document().is_some()
+    });
+    choose_settings_section(engine, rx, pump, "home");
+    let previous_document = engine.tabs.iter().find(|t| t.id == home).unwrap().document;
+    assert_eq!(evaluate_active(engine, rx, pump, toggle), Value::Bool(true));
+    until(engine, rx, pump, "home clock persisted off", |e| {
+        !lock_store(&e.ctx.store).settings().home_clock
+    });
+    assert!(
+        !Store::load_path(path.to_path_buf())
+            .unwrap()
+            .settings()
+            .home_clock
+    );
+    engine.switch_tab(home);
+    until(engine, rx, pump, "home after disabling clock", |e| {
+        e.active_tab()
+            .is_some_and(|t| t.id == home && !t.loading && t.document > previous_document)
+    });
+    drain(engine, rx, pump);
+    assert_eq!(evaluate_active(engine,rx,pump,"!document.getElementById('home-clock') && typeof window.lowHomeClockPolicy==='undefined'"),Value::Bool(true));
+    engine.close_tab(home);
+    until(
+        engine,
+        rx,
+        pump,
+        "settings restored after clock test",
+        |e| e.active_settings_document().is_some(),
+    );
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     let fixture = Fixture::new();
     let path = root.join("state.json");
@@ -391,7 +485,21 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         e.active_settings_document().is_some()
     });
     assert_settings_ready(&mut engine, &rx, &mut pump, "initial settings");
+    // Native modal API must be available. The trusted-click submit/keyboard
+    // path is covered in the actual renderer; do not spawn another profile.
+    choose_settings_section(&mut engine, &rx, &mut pump, "profiles");
+    assert_eq!(
+        evaluate_active(
+            &mut engine,
+            &rx,
+            &mut pump,
+            r#"(() => {const dialog=document.getElementById('profile-create-dialog');if(!dialog||typeof dialog.showModal!=='function')return false;dialog.showModal();const open=dialog.open;dialog.close();return open&&!dialog.open;})()"#
+        ),
+        Value::Bool(true),
+        "native local-profile dialog support"
+    );
     assert_bookmark_bar(&mut engine, &rx, &mut pump, &path);
+    assert_home_clock(&mut engine, &rx, &mut pump, &path);
     assert_settings_layout(&mut engine, &rx, &mut pump);
     // The real theme change has saved v0.0.7 state but must preserve every
     // unrelated value and the pre-existing v0.0.6 bookmark.
@@ -620,6 +728,16 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     // Real local unpacked CSS-only extension. Exact loopback port limits
     // the style to this server; another listener on the same host is a
     // distinct origin. No arbitrary extension JS ever executes.
+    assert_eq!(
+        evaluate_active(
+            &mut engine,
+            &rx,
+            &mut pump,
+            r#"(() => {const greeting=document.getElementById('home-greeting'),signature=document.getElementById('home-dev-signature');return !!greeting&&greeting.textContent.startsWith('Доб')&&!!signature&&!signature.hidden&&signature.textContent.startsWith('LOW / DEV');})()"#
+        ),
+        Value::Bool(true),
+        "native local greeting and genuine-bookmark signature"
+    );
     let home_document = engine.active_tab().unwrap().document;
     engine.navigate_url("low://settings".into());
     until(&mut engine, &rx, &mut pump, "settings for CSS", |e| {

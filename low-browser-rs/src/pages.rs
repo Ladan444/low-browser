@@ -34,6 +34,7 @@ pub fn render(url: &str, ctx: &PageCtx) -> String {
         "settings" => page_settings(ctx),
         "bookmarks" => page_bookmarks(ctx),
         "history" => page_history(ctx),
+        "player" => page_player(ctx),
         _ => page_not_found(url, ctx),
     }
 }
@@ -83,6 +84,34 @@ fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> Stri
     )
 }
 
+/// Exact internal player only; Wry maps low://player on Windows to http://low.player.
+pub fn is_player_url(url: &str) -> bool {
+    matches!(
+        url,
+        "low://player" | "low://player/" | "http://low.player" | "http://low.player/"
+    )
+}
+
+/// The default internal CSP denies all media. Only the exact player may decode
+/// a user-selected Blob; network media, data: audio, frames and connections remain denied.
+pub fn content_security_policy(url: &str) -> &'static str {
+    if is_player_url(url) {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    } else {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+}
+
+fn page_player(ctx: &PageCtx) -> String {
+    let content = format!(
+        "<style>{}</style><style id=\"playerDynamicPalette\"></style>{}<script>{}</script>",
+        include_str!("../assets/player.css"),
+        include_str!("../assets/player.html"),
+        include_str!("../assets/player.js")
+    );
+    shell("Локальный плеер", "player", content, &ctx.settings)
+}
+
 fn home_greeting(profile: &crate::profiles::ProfileInfo) -> String {
     // Only the current named local profile contributes a label. Default and
     // temporary windows use the generic greeting and expose no nickname.
@@ -109,6 +138,22 @@ fn home_dev_signature(bookmarks: &[Bookmark]) -> &'static str {
     } else {
         ""
     }
+}
+
+fn home_clock(settings: &Settings) -> (String, String) {
+    if !settings.home_clock {
+        return (String::new(), String::new());
+    }
+    let potato = settings.power.mode == crate::energy::Mode::Potato;
+    (
+        format!(
+            r#"<aside id="home-clock" class="home-clock" aria-label="Локальные часы" data-potato="{potato}" hidden><time id="home-clock-time" class="home-clock-time"></time><div><time id="home-clock-date"></time><small id="home-clock-hint"></small></div></aside>"#
+        ),
+        format!(
+            "<script>{}</script>",
+            include_str!("../assets/home-clock.js")
+        ),
+    )
 }
 
 fn page_home(ctx: &PageCtx) -> String {
@@ -138,19 +183,20 @@ fn page_home(ctx: &PageCtx) -> String {
                 32,
             )
         });
+    let (clock, clock_script) = home_clock(&ctx.settings);
     let content = format!(
         r#"<div class="home-grid"><div class="home-main"><header class="hero"><h1>{wordmark}</h1>
-        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div>{greeting}</header>
+        <div class="session"><i></i> {session} &nbsp; / &nbsp; {search}</div>{greeting}{clock}</header>
         <form class="promptline" onsubmit="event.preventDefault(); const v=this.q.value.trim(); if(v)send({{cmd:'open',value:v}})">
         <label class="prompt" for="q">low:~$</label>
         <input id="q" name="q" type="text" autocomplete="off" spellcheck="false" placeholder="Поиск, адрес или /команда" autofocus>
         <button type="submit" aria-label="Открыть">↵</button></form>
-        <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a></nav>
+        <nav class="quick"><a href="low://bookmarks">Закладки</a><a href="low://history">История</a><a href="low://keys">Клавиши</a><a href="low://settings">Настройки</a><a href="low://player">Плеер</a></nav>
         <section id="home-bookmarks"><h2>ИЗБРАННОЕ <span> / {n:02}</span></h2>{bookmarks}{signature}</section>
         <div class="stats">Вкладки <b>{tabs}</b> · Заблокировано <b>{blocked}</b></div></div>
         <figure class="ascii-field"><pre class="ascii-portal" style="--ascii-font-ratio:{ratio:.3}cqi" aria-hidden="true">{portal}</pre>
         <figcaption><span>LOW / ASCII FIELD</span><span>{cols} × {rows}</span></figcaption></figure></div>
-        <script>{personalization}</script>"#,
+        <script>{personalization}</script>{clock_script}"#,
         wordmark = include_str!("../assets/wordmark.svg"),
         portal = portal,
         cols = cols,
@@ -196,6 +242,7 @@ fn page_help(ctx: &PageCtx) -> String {
            <tr><td>/settings</td><td>Настройки</td></tr>\n\
            <tr><td>/bookmarks</td><td>Закладки</td></tr>\n\
            <tr><td>/history</td><td>История текущего сеанса</td></tr>\n\
+           <tr><td>/player</td><td>Локальный аудиоплеер (выберите файл)</td></tr>\n\
            <tr><td>/save</td><td>Добавить / убрать текущую страницу из закладок</td></tr>\n\
            <tr><td>/clear</td><td>Очистить историю сеанса</td></tr>\n\
            <tr><td>/open &lt;адрес&gt;</td><td>Открыть адрес или домен</td></tr>\n\
@@ -370,9 +417,14 @@ fn page_settings(ctx: &PageCtx) -> String {
           <button type="submit">Сохранить</button>
         </form><p class="muted">Например <b>low://home</b> или <b>https://example.com</b>.</p></div>
         <div class="settings-group"><h2>ПОИСК ПО УМОЛЧАНИЮ</h2><div class="choices">{engine_html}</div></div>
-        <div class="settings-group">{}</div>"#,
+        <div class="settings-group"><h2>ЛОКАЛЬНЫЕ ВИДЖЕТЫ</h2>
+          <label class="compact-option"><input type="checkbox" id="home-clock-setting" {clock_checked}> Часы и дата</label>
+          <p class="muted">Часы устройства, без сети и геолокации. Обновляются раз в минуту только на активной странице. Full Potato и уменьшенное движение показывают снимок времени.</p>
+          <script>const homeClockBox=document.getElementById('home-clock-setting');window.lowHomeClockSetting=value=>{{homeClockBox.checked=value;}};homeClockBox.onchange=()=>send({{cmd:'set-home-clock',value:homeClockBox.checked}});</script>
+        </div><div class="settings-group">{}</div>"#,
         escape(&s.homepage),
         include_str!("../assets/ascii-editor.html"),
+        clock_checked = if s.home_clock { "checked" } else { "" },
     );
     let passwords = r#"<div class="settings-group"><h2>ЛОКАЛЬНЫЕ ПАРОЛИ</h2>
       <p class="settings-hint"><strong>Откройте замок в верхней панели браузера.</strong> Там находятся сохранённые пароли текущего профиля, генератор, ручное добавление и CSV-импорт. Пароли хранятся через Windows Credential Manager или Linux Secret Service. Временный профиль или недоступное системное хранилище отключают эту функцию.</p>
@@ -536,6 +588,7 @@ pub fn page_title(url: &str) -> Option<String> {
         "settings" => "Настройки",
         "bookmarks" => "Закладки",
         "history" => "История",
+        "player" => "Локальный плеер",
         _ => return None,
     };
     Some(title.to_string())
@@ -544,6 +597,59 @@ pub fn page_title(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_player_only_allows_blob_media_and_exact_internal_open() {
+        use crate::ipc_policy::{allow, page_source, Source};
+        for (url, windows) in [
+            ("low://player", false),
+            ("low://player/", false),
+            ("http://low.player/", true),
+        ] {
+            assert!(is_player_url(url));
+            assert!(content_security_policy(url).contains("media-src blob:"));
+            assert!(content_security_policy(url).contains("connect-src 'none'"));
+            assert_eq!(page_source(url, windows), Source::Internal);
+            assert!(allow(page_source(url, windows), "open"));
+            for cmd in ["vault", "energy", "set-theme", "player-file", "player-play"] {
+                assert!(!allow(page_source(url, windows), cmd));
+            }
+        }
+        for bad in [
+            "low://settings",
+            "low://player/extra",
+            "low://player?x",
+            "http://low.player.evil/",
+            "https://low.player/",
+            "http://low.player:80/",
+        ] {
+            assert!(!is_player_url(bad));
+            assert!(!content_security_policy(bad).contains("media-src"));
+        }
+        assert_eq!(
+            crate::resolve::normalize_internal("low://player"),
+            "low://player"
+        );
+        assert_eq!(
+            page_title("low://player").as_deref(),
+            Some("Локальный плеер")
+        );
+        assert!(!crate::energy::restorable("low://player"));
+        let ctx = PageCtx {
+            session: "fixture".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let html = render("low://player", &ctx);
+        assert!(html.contains("id=\"playerFile\""));
+        assert!(html.contains("preload=\"metadata\""));
+        assert!(!html.contains("autoplay"));
+        assert!(!html.contains("<audio id=\"playerAudio\" src="));
+    }
 
     #[test]
     fn home_keeps_search_and_navigation_below_local_wordmark() {
@@ -570,6 +676,36 @@ mod tests {
         assert!(home.contains(r#"data-theme="dark""#));
         assert!(home.contains(THEME_CSS));
     }
+    #[test]
+    fn home_clock_markup_is_opt_in_and_home_only() {
+        let mut ctx = PageCtx {
+            session: "fixture".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks: vec![],
+            history: vec![],
+        };
+        let off = render("low://home", &ctx);
+        assert!(!off.contains(r#"id="home-clock""#));
+        assert!(!off.contains("nextMinuteDelay"));
+        assert!(render("low://settings", &ctx).contains(r#"id="home-clock-setting" "#));
+        ctx.settings.home_clock = true;
+        let on = render("low://home", &ctx);
+        assert!(on.contains(r#"id="home-clock""#));
+        assert!(
+            on.contains("greetingForHour")
+                && on.contains("nextMinuteDelay")
+                && on.contains("home-bookmarks")
+                && on.contains("ascii-portal")
+        );
+        assert!(!render("low://about", &ctx).contains("nextMinuteDelay"));
+        assert!(render("low://settings", &ctx).contains(r#"id="home-clock-setting" checked"#));
+        ctx.settings.power.mode = crate::energy::Mode::Potato;
+        assert!(render("low://home", &ctx).contains(r#"data-potato="true""#));
+    }
+
     #[test]
     fn home_greeting_escapes_current_named_profile_and_omits_other_labels() {
         let mut profile = crate::profiles::ProfileInfo {

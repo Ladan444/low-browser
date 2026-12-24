@@ -389,7 +389,10 @@ pub fn build_tab_builder<'a>(
                     .status(200)
                     .header("content-type", "text/html; charset=utf-8")
                     .header("cache-control", "no-store")
-                    .header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                    .header(
+                        "content-security-policy",
+                        pages::content_security_policy(&url),
+                    )
                     .body(body)
                     .unwrap_or_else(|_| {
                         http::Response::builder()
@@ -777,8 +780,12 @@ impl Engine {
             let _=view.evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
             let _ = view.focus();
         }
+        // The fast selection path otherwise skips the full chrome snapshot.
+        self.sync_player_state();
         if !live || self.panel || previous == id || !self.sync_selection(previous, index) {
             self.sync_chrome();
+        } else {
+            self.sync_home_clock();
         }
     }
 
@@ -1771,6 +1778,49 @@ impl Engine {
                 }
                 CommandOutcome::Done
             }
+            "set-home-clock" if settings && self.active_settings_document().is_some() => {
+                let Some(enabled) = message["value"].as_bool() else {
+                    return CommandOutcome::Done;
+                };
+                let saved = lock_store(&self.ctx.store).set_home_clock(enabled);
+                let current = lock_store(&self.ctx.store).settings().home_clock;
+                for tab in &self.tabs {
+                    let Some(view) = &tab.view else { continue };
+                    let source = view
+                        .url()
+                        .ok()
+                        .map(|u| crate::ipc_policy::page_source(&u, cfg!(windows)));
+                    if saved
+                        && tab.url == "low://home"
+                        && source == Some(crate::ipc_policy::Source::Home)
+                    {
+                        // Stop any previous instance before replacing this exact internal page.
+                        let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+                        let action = if current {
+                            "window.lowHomeClockPolicy?.(false,true)"
+                        } else {
+                            "window.lowHomeClockPolicy?.(false,true);document.getElementById('home-clock')?.setAttribute('hidden','')"
+                        };
+                        let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/'){{{action}}}"));
+                        let _ = view.load_url(&view_url("low://home"));
+                    } else if tab.url == "low://settings"
+                        && source == Some(crate::ipc_policy::Source::Settings)
+                    {
+                        let expected = serde_json::to_string(&view_url("low://settings")).unwrap();
+                        let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/')window.lowHomeClockSetting?.({current})"));
+                    }
+                }
+                self.set_status(
+                    if saved {
+                        "[ ok ] виджет часов сохранён"
+                    } else {
+                        "[ error ] виджет часов не сохранён"
+                    }
+                    .into(),
+                );
+                self.sync_chrome();
+                CommandOutcome::Done
+            }
             "set-bookmark-bar" if settings && self.active_settings_document().is_some() => {
                 let Some(enabled) = message["value"].as_bool() else {
                     return CommandOutcome::Done;
@@ -2003,7 +2053,7 @@ impl Engine {
         if saved {
             // Reload trusted internal pages only; external content is untouched.
             for tab in &self.tabs {
-                if tab.url.starts_with("low://") {
+                if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                     if let Some(view) = &tab.view {
                         let _ = view.load_url(&view_url(&tab.url));
                     }
@@ -2018,7 +2068,7 @@ impl Engine {
 
     fn reload_internal_if_active(&mut self) {
         if let Some(tab) = self.active_tab() {
-            if tab.url.starts_with("low://") {
+            if tab.url.starts_with("low://") && !pages::is_player_url(&tab.url) {
                 let url = tab.url.clone();
                 if let Some(view) = &tab.view {
                     let _ = view.load_url(&view_url(&url));
@@ -2095,7 +2145,8 @@ impl Engine {
         let cmd = parts.next().unwrap_or("").trim().to_ascii_lowercase();
         let arg = parts.next().unwrap_or("").trim().to_string();
         match cmd.as_str() {
-            "home" | "about" | "help" | "keys" | "settings" | "bookmarks" | "history" => {
+            "home" | "about" | "help" | "keys" | "settings" | "bookmarks" | "history"
+            | "player" => {
                 self.navigate_url(format!("low://{cmd}"));
             }
             "save" => self.toggle_active_bookmark(),
@@ -2145,7 +2196,79 @@ impl Engine {
         }
     }
 
+    /// Native tab visibility, user budget and the validated palette update the
+    /// local player's drawing policy only. They never pause or restart media.
+    fn sync_player_state(&self) {
+        if !self.tabs.iter().any(|tab| pages::is_player_url(&tab.url)) {
+            return;
+        }
+        let (potato, theme, palette) = {
+            let store = lock_store(&self.ctx.store);
+            let settings = store.settings();
+            (
+                settings.power.mode == crate::energy::Mode::Potato,
+                settings.effective_theme().as_str(),
+                settings
+                    .active_palette()
+                    .map(|palette| palette.css())
+                    .unwrap_or_default(),
+            )
+        };
+        let expected = serde_json::to_string(&view_url("low://player")).unwrap();
+        for tab in self
+            .tabs
+            .iter()
+            .filter(|tab| pages::is_player_url(&tab.url))
+        {
+            if let Some(view) = &tab.view {
+                if !view.url().is_ok_and(|url| pages::is_player_url(&url)) {
+                    continue;
+                }
+                let state = json!({
+                    "visible": tab.id == self.active && !self.panel && self.vault.is_none(),
+                    "potato": potato, "theme": theme, "palette": palette,
+                });
+                // Recheck the JS document as navigation may race evaluation.
+                let _ = view.evaluate_script(&format!(
+                    "if(location.href==={expected}||location.href==={expected}+'/')window.lowPlayerState?.({state})"
+                ));
+            }
+        }
+    }
+
+    fn sync_home_clock(&self) {
+        let (enabled, potato) = {
+            let store = lock_store(&self.ctx.store);
+            let settings = store.settings();
+            (
+                settings.home_clock,
+                settings.power.mode == crate::energy::Mode::Potato,
+            )
+        };
+        if !enabled {
+            return;
+        }
+        for tab in self
+            .tabs
+            .iter()
+            .filter(|tab| tab.url == "low://home" && !tab.loading)
+        {
+            let Some(view) = &tab.view else { continue };
+            if !view.url().ok().is_some_and(|url| {
+                crate::ipc_policy::page_source(&url, cfg!(windows))
+                    == crate::ipc_policy::Source::Home
+            }) {
+                continue;
+            }
+            let active = tab.id == self.active && !self.panel && self.vault.is_none();
+            let expected = serde_json::to_string(&view_url("low://home")).unwrap();
+            let _ = view.evaluate_script(&format!("if(location.href==={expected}||location.href==={expected}+'/')window.lowHomeClockPolicy?.({active},{potato})"));
+        }
+    }
+
     fn sync_chrome(&mut self) {
+        self.sync_home_clock();
+        self.sync_player_state();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -2242,6 +2365,10 @@ mod bookmark_import_webview_test;
 #[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
 #[path = "vault_webview_test.rs"]
 mod vault_webview_test;
+
+#[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
+#[path = "player_webview_test.rs"]
+mod player_webview_test;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "linux_energy_webview_test.rs"]

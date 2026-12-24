@@ -23,7 +23,7 @@ if (!$ciProvisioned) {
         throw 'Compiler provenance is not the pinned CI installation or a valid official Pyrsys B.V. signed ISCC.'
     }
 }
-$probeDir = Join-Path ([IO.Path]::GetTempPath()) ('low-iscc-probe-' + [Guid]::NewGuid().ToString('N'))
+$probeDir = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('low-iscc-probe-' + [Guid]::NewGuid().ToString('N'))))
 New-Item -ItemType Directory -Path $probeDir | Out-Null
 $probe = Join-Path $probeDir 'version.iss'
 try {
@@ -44,11 +44,31 @@ Uninstallable=no
     if ($probeExit -ne 0 -or $versionLines.Count -ne 1 -or $versionLines[0] -notmatch '^Compiler engine version: Inno Setup(?: 6)? 6\.7\.4(?:\.0)?\s*$') {
         throw 'Expected exact Inno Setup engine 6.7.4 from successful no-output probe.'
     }
-    if (Get-ChildItem -LiteralPath $probeDir -File | Where-Object Name -ne 'version.iss') { throw 'Unexpected output from no-output compiler probe.' }
+    # Enumerate hidden files and directories too: /O- may produce only our input.
+    $entries = @([IO.Directory]::EnumerateFileSystemEntries($probeDir))
+    if ($entries.Count -ne 1 -or $entries[0] -ine $probe -or ![IO.File]::Exists($probe)) {
+        throw 'Unexpected output from no-output compiler probe.'
+    }
     Write-Host 'Pinned Inno Setup compiler engine 6.7.4 verified.'
 } finally {
-    Remove-Item -LiteralPath $probe -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $probeDir -ErrorAction SilentlyContinue
+    # PowerShell provider Remove-Item can throw in a noninteractive hosted runner.
+    # Delete only the one known input and then the unique *empty* probe directory.
+    # Do not recurse, follow junctions, erase unknown compiler outputs, or mask
+    # the original compiler-verification failure with a cleanup exception.
+    try {
+        if ([IO.Directory]::Exists($probeDir)) {
+            $reparse = [IO.FileAttributes]::ReparsePoint
+            $dirAttributes = [IO.File]::GetAttributes($probeDir)
+            if (($dirAttributes -band $reparse) -eq 0) {
+                if ([IO.File]::Exists($probe) -and ([IO.File]::GetAttributes($probe) -band $reparse) -eq 0) {
+                    [IO.File]::Delete($probe)
+                }
+                if (@([IO.Directory]::EnumerateFileSystemEntries($probeDir)).Count -eq 0) {
+                    [IO.Directory]::Delete($probeDir, $false)
+                } else { Write-Warning 'Probe directory not empty; retained for inspection.' }
+            } else { Write-Warning 'Probe directory is a reparse point; retained for inspection.' }
+        }
+    } catch { Write-Warning 'Could not clean the unique compiler probe directory; retained for inspection.' }
 }
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
 Push-Location "$PSScriptRoot/.."
