@@ -1580,6 +1580,10 @@ pub fn title_fallback(url: &str) -> String {
 #[path = "energy_webview_test.rs"]
 mod energy_webview_test;
 
+#[cfg(all(test, any(all(windows, target_arch = "x86_64"), target_os = "linux")))]
+#[path = "vault_webview_test.rs"]
+mod vault_webview_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;

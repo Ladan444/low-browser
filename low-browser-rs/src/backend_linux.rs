@@ -144,6 +144,17 @@ struct GtkSpawner {
     chrome_context: WebContext,
 }
 
+#[cfg(test)]
+pub(crate) fn test_spawner(fixed: gtk::Fixed, dir: std::path::PathBuf) -> Box<dyn ChildSpawner> {
+    std::fs::create_dir_all(dir.join("sites")).unwrap();
+    std::fs::create_dir_all(dir.join("chrome")).unwrap();
+    Box::new(GtkSpawner {
+        fixed,
+        web_context: WebContext::new(Some(dir.join("sites"))),
+        chrome_context: WebContext::new(Some(dir.join("chrome"))),
+    })
+}
+
 impl ChildSpawner for GtkSpawner {
     fn spawn_chrome(&mut self, ctx: &SpawnCtx, bounds: Rect) -> wry::Result<wry::WebView> {
         build_chrome_builder(

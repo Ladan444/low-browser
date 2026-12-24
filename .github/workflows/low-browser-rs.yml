@@ -65,12 +65,16 @@ jobs:
           dbus-run-session -- bash -euc '
             printf %s "synthetic-ci-keyring-password" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             cargo test --locked native_vault_roundtrip -- --ignored --test-threads=1
+            xvfb-run -a cargo test --locked native_vault_ui -- --ignored --test-threads=1
           '
       - name: Native Windows Credential Manager vault
         if: runner.os == 'Windows'
         working-directory: low-browser-rs
         timeout-minutes: 8
-        run: cargo test --locked native_vault_roundtrip -- --ignored --test-threads=1
+        run: |
+          cargo test --locked native_vault_roundtrip -- --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked native_vault_ui -- --ignored --test-threads=1
       - name: Native WebKitGTK profile storage isolation
         if: runner.os == 'Linux'
         working-directory: low-browser-rs
@@ -81,6 +85,21 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 8
         run: cargo test --locked profile_webview_isolation -- --ignored --test-threads=1
+      - name: Windows pristine WebView2 cookie and DPAPI control
+        if: runner.os == 'Windows' && !cancelled()
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          # Synthetic data only. Do not change any policies or encryption.
+          try {
+            $inputBytes = [byte[]](9, 8, 7, 6)
+            $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($inputBytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+            $plain = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+            if ([Convert]::ToBase64String($plain) -eq [Convert]::ToBase64String($inputBytes)) { Write-Host "DPAPI CurrentUser: roundtrip passed" } else { Write-Host "DPAPI CurrentUser: incorrect roundtrip" }
+          } catch { Write-Host ("DPAPI CurrentUser failed: " + $_.Exception.GetType().Name + " " + $_.Exception.HResult) }
+          Write-Host ("WEBVIEW2_USER_DATA_FOLDER present=" + [bool]$env:WEBVIEW2_USER_DATA_FOLDER + "; WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS present=" + [bool]$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS)
+          cargo test --locked profile_webview_cookie_controls -- --ignored --test-threads=1 --nocapture
 
   build:
     name: Сборка ${{ matrix.os }}

@@ -203,7 +203,9 @@ fn exercise(
     };
     for (i, selection) in selections.into_iter().enumerate() {
         let profile = ProfileSession::open(root.path(), selection).unwrap();
-        let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
+        let mut context = WebContext::new(Some(
+            crate::profiles::native_webview_path(profile.webview_dir()).unwrap(),
+        ));
         let (view, ready) = make(&mut context);
         await_value(&ready, &mut pump);
         await_document(&view, &fixture.url, &mut pump);
@@ -224,13 +226,24 @@ fn exercise(
         );
         #[cfg(windows)]
         {
+            let actual = native_profile_path(&view);
+            assert!(
+                actual.starts_with(profile.webview_dir()),
+                "WebView2 profile path must stay under its own UDF"
+            );
             let cookies = view.cookies_for_url(&fixture.url).unwrap();
             let cookie = cookies
                 .iter()
                 .find(|c| c.name() == "low_probe")
                 .expect("native cookie is present");
             assert!(
-                cookie.expires_datetime().is_some(),
+                cookie
+                    .expires_datetime()
+                    .is_some_and(|expires| expires.unix_timestamp()
+                        > std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs() as i64),
                 "fixture cookie must be persistent"
             );
             let http = cookies
@@ -321,25 +334,86 @@ fn exercise(
 }
 
 #[cfg(windows)]
+fn native_profile_path(view: &WebView) -> std::path::PathBuf {
+    use webview2_com::{take_pwstr, Microsoft::Web::WebView2::Win32::ICoreWebView2_13};
+    use windows::core::{Interface, BOOL, PWSTR};
+    use wry::WebViewExtWindows;
+    unsafe {
+        let profile = view
+            .webview()
+            .cast::<ICoreWebView2_13>()
+            .unwrap()
+            .Profile()
+            .unwrap();
+        let mut path = PWSTR::null();
+        let mut version = PWSTR::null();
+        let mut private = BOOL(0);
+        profile.ProfilePath(&mut path).unwrap();
+        profile.IsInPrivateModeEnabled(&mut private).unwrap();
+        view.environment()
+            .BrowserVersionString(&mut version)
+            .unwrap();
+        let path = std::path::PathBuf::from(take_pwstr(path));
+        eprintln!(
+            "fixture runtime={} InPrivate={} profile={:?}",
+            take_pwstr(version),
+            private.as_bool(),
+            path.file_name()
+        );
+        assert!(
+            !private.as_bool(),
+            "persistent control must not be InPrivate"
+        );
+        std::fs::canonicalize(path).unwrap()
+    }
+}
+
+#[cfg(windows)]
 fn cookie_db_summary(dir: &std::path::Path) {
     // Read only synthetic fixture metadata after confirmed browser shutdown;
     // never print cookie values or an encryption key.
-    let db = dir.join("EBWebView/Default/Network/Cookies");
     let state = dir.join("EBWebView/Local State");
-    eprintln!(
-        "fixture Cookies database exists={} size={}, Local State exists={}",
-        db.is_file(),
-        db.metadata().map_or(0, |m| m.len()),
-        state.is_file()
-    );
-    if let Ok(result)=std::process::Command::new("python").args(["-c", r#"
+    eprintln!("fixture Local State exists={}", state.is_file());
+    fn walk(path: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+        if depth == 0 {
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                if let Ok(kind) = entry.file_type() {
+                    if kind.is_dir() && !kind.is_symlink() {
+                        walk(&entry.path(), depth - 1, out);
+                    } else if kind.is_file()
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case("Cookies")
+                    {
+                        out.push(entry.path());
+                    }
+                }
+            }
+        }
+    }
+    let mut databases = Vec::new();
+    walk(dir, 7, &mut databases);
+    eprintln!("fixture actual cookie database count={}", databases.len());
+    for db in databases {
+        eprintln!(
+            "fixture relative DB path {:?} size={}",
+            db.strip_prefix(dir).unwrap_or(&db),
+            db.metadata().map_or(0, |m| m.len())
+        );
+        if let Ok(result)=std::process::Command::new("python").args(["-c", r#"
 import sqlite3,sys,pathlib
 p=pathlib.Path(sys.argv[1])
 if p.is_file():
-  con=sqlite3.connect(p.as_uri()+'?mode=ro', uri=True)
+  uri=p.as_uri()+'?mode=ro'
+  con=sqlite3.connect(uri, uri=True)
   print('fixture cookie DB metadata:', con.execute("select name,is_persistent,length(encrypted_value),length(value) from cookies where name in ('low_http','low_probe')").fetchall())
 "#]).arg(&db).output(){
-        eprintln!("{}",String::from_utf8_lossy(&result.stdout));
+            eprintln!("{}",String::from_utf8_lossy(&result.stdout));
+        }
     }
 }
 
@@ -351,7 +425,9 @@ fn reopen_profiles(
 ) {
     for (i, id) in ["work", "personal"].into_iter().enumerate() {
         let profile = ProfileSession::open(root, Selection::from_id(id).unwrap()).unwrap();
-        let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
+        let mut context = WebContext::new(Some(
+            crate::profiles::native_webview_path(profile.webview_dir()).unwrap(),
+        ));
         let (ready_tx, ready_rx) = mpsc::channel();
         let view = create(
             WebViewBuilder::new_with_web_context(&mut context)
@@ -497,4 +573,154 @@ fn profile_webview_isolation() {
         );
         window.close();
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "pristine WebView2/Wry default and legacy UDF controls in copied disposable executables"]
+fn profile_webview_cookie_controls() {
+    let fixture = Fixture::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut failures = Vec::new();
+    let executable = std::env::current_exe().unwrap();
+    for mode in ["default", "legacy"] {
+        let folder = root.path().join(mode);
+        std::fs::create_dir(&folder).unwrap();
+        let copy = folder.join("low-browser-control.exe");
+        std::fs::copy(&executable, &copy).unwrap();
+        for phase in ["set", "read"] {
+            let result = std::process::Command::new(&copy)
+                .args([
+                    "--exact",
+                    "profile_webview_test::profile_webview_control_child",
+                    "--ignored",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env("LOW_TEST_CONTROL_MODE", mode)
+                .env("LOW_TEST_CONTROL_PHASE", phase)
+                .env("LOW_TEST_CONTROL_ROOT", &folder)
+                .env("LOW_TEST_PROFILE_URL", &fixture.url)
+                .current_dir(&folder)
+                .output()
+                .unwrap();
+            eprintln!(
+                "control {mode}/{phase}: {}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            cookie_db_summary(&folder);
+            if !result.status.success()
+                || !String::from_utf8_lossy(&result.stdout).contains("1 passed")
+            {
+                failures.push(format!("{mode}/{phase}"));
+                if phase == "set" {
+                    break;
+                }
+            }
+        }
+        cookie_db_summary(&folder);
+    }
+    assert!(
+        failures.is_empty(),
+        "pristine controls failed: {failures:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "child launched only against a fresh copied executable and synthetic loopback fixture"]
+fn profile_webview_control_child() {
+    use winit::{
+        event_loop::EventLoop,
+        platform::{pump_events::EventLoopExtPumpEvents, windows::EventLoopBuilderExtWindows},
+        window::Window,
+    };
+    let folder = std::env::var_os("LOW_TEST_CONTROL_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("fixture root");
+    let folder = std::fs::canonicalize(folder).unwrap();
+    let mode = std::env::var("LOW_TEST_CONTROL_MODE").expect("control mode");
+    let phase = std::env::var("LOW_TEST_CONTROL_PHASE").expect("control phase");
+    let url = std::env::var("LOW_TEST_PROFILE_URL").expect("fixture URL");
+    assert!(url.starts_with("http://127.0.0.1:"));
+    assert!(
+        matches!(mode.as_str(), "default" | "legacy") && matches!(phase.as_str(), "set" | "read")
+    );
+    let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    #[allow(deprecated)]
+    let window = events
+        .create_window(
+            Window::default_attributes()
+                .with_title("LOW pristine persistence control")
+                .with_visible(true),
+        )
+        .unwrap();
+    let legacy_dir = folder.join("webview");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let normal =
+        crate::profiles::native_webview_path(&std::fs::canonicalize(&legacy_dir).unwrap()).unwrap();
+    let mut context = WebContext::new(Some(normal)); // ordinary Win32 path, as in v0.0.5 config_dir.
+
+    let builder = if mode == "default" {
+        WebViewBuilder::new()
+    } else {
+        WebViewBuilder::new_with_web_context(&mut context)
+    };
+    let (tx, rx) = mpsc::channel();
+    let view = builder
+        .with_url(&url)
+        .with_on_page_load_handler(move |event, _| {
+            if matches!(event, wry::PageLoadEvent::Finished) {
+                let _ = tx.send(());
+            }
+        })
+        .build_as_child(&window)
+        .unwrap();
+    let actual = native_profile_path(&view);
+    assert!(
+        actual.starts_with(&folder),
+        "control must never use a real or pre-existing browser profile"
+    );
+    let mut pump = || {
+        let _ = events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
+    };
+    await_value(&rx, &mut pump);
+    await_document(&view, &url, &mut pump);
+    if phase == "set" {
+        assert_eq!(
+            probe(&view, None, &mut pump),
+            expected(None),
+            "fresh control"
+        );
+        let set_url = format!("{url}?set=profile-0");
+        view.load_url(&set_url).unwrap();
+        await_document(&view, &set_url, &mut pump);
+        view.load_url(&url).unwrap();
+        await_document(&view, &url, &mut pump);
+        assert_eq!(
+            probe(&view, Some("profile-0"), &mut pump),
+            expected(Some("profile-0"))
+        );
+    } else {
+        let names: Vec<_> = view
+            .cookies_for_url(&url)
+            .unwrap()
+            .iter()
+            .map(|c| c.name().to_owned())
+            .collect();
+        eprintln!("control CookieManager retrieved names {names:?}");
+        assert_eq!(
+            probe(&view, None, &mut pump),
+            expected(Some("profile-0")),
+            "pristine control cookie and storage restore"
+        );
+    }
+    let exit = crate::windows_shutdown::BrowserExit::capture(std::iter::once(&view));
+    drop(view);
+    drop(context);
+    assert!(
+        exit.wait(Duration::from_secs(30), &mut pump),
+        "control normal WebView2 shutdown"
+    );
 }

@@ -70,6 +70,55 @@ fn child_directory(parent: &Path, name: &str, create: bool) -> Result<PathBuf, S
     Ok(canonical)
 }
 
+/// WebView2 handles a Win32 DOS/UNC path differently from the verbatim
+/// Win32 path returned by Rust canonicalize. In the native control, the
+/// latter did not create an encrypted Cookie DB, while the default UDF did.
+/// Retain the canonical path for validation/locks/cleanup, and convert only
+/// at the WebView2 boundary. Never guess or open another folder.
+#[cfg(windows)]
+pub fn native_webview_path(canonical: &Path) -> Result<PathBuf, String> {
+    use std::{
+        ffi::OsString,
+        path::{Component, Prefix},
+    };
+    let mut parts = canonical.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err("WebView2 требует абсолютный проверенный путь профиля.".into());
+    };
+    let mut normal = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) | Prefix::Disk(drive) => {
+            PathBuf::from(format!("{}:\\", drive as char))
+        }
+        Prefix::VerbatimUNC(server, share) | Prefix::UNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            unc.push(r"\");
+            PathBuf::from(unc)
+        }
+        _ => return Err("Этот формат пути профиля не поддерживается WebView2.".into()),
+    };
+    for part in parts {
+        match part {
+            Component::RootDir => (),
+            Component::Normal(name) => normal.push(name),
+            _ => return Err("Небезопасный путь профиля WebView2.".into()),
+        }
+    }
+    // Ordinary Win32 path normalization may change trailing dots/spaces or
+    // other components. Require the exact same already validated directory.
+    if fs::canonicalize(&normal).map_err(io_text)? != canonical {
+        return Err("Путь WebView2 указывает не на проверенный каталог профиля.".into());
+    }
+    Ok(normal)
+}
+
+#[cfg(not(windows))]
+pub fn native_webview_path(canonical: &Path) -> Result<PathBuf, String> {
+    Ok(canonical.to_path_buf())
+}
+
 fn ordinary_file(parent: &Path, name: &str) -> Result<(), String> {
     let path = parent.join(name);
     let meta = match fs::symlink_metadata(&path) {
@@ -464,6 +513,21 @@ pub fn launch_temporary() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_udf_uses_same_directory_without_verbatim_prefix() {
+        use std::path::{Component, Prefix};
+        let root = tempfile::tempdir().unwrap();
+        let profile = ProfileSession::open(root.path(), Selection::Named("test".into())).unwrap();
+        let normal = native_webview_path(profile.webview_dir()).unwrap();
+        assert_eq!(fs::canonicalize(&normal).unwrap(), profile.webview_dir());
+        assert!(normal.is_absolute());
+        assert!(
+            matches!(normal.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_) | Prefix::UNC(_, _)))
+        );
+        profile.close().unwrap();
+    }
 
     #[test]
     fn separate_paths_lock_and_legacy_default() {
