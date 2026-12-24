@@ -130,12 +130,90 @@ fn select(repository: Repository, release: Release) -> Result<ReleaseInfo, &'sta
     })
 }
 
+const PROXY_ENV: &[&str] = &[
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+];
+const INVALID_PROXY: &str = "Некорректная настройка прокси; проверка остановлена.";
+const AUTH_PROXY: &str = "Прокси с учётными данными не поддерживается; проверка остановлена.";
+
+// Validate without logging or echoing any environment values. Even empty
+// userinfo (e.g. http://@proxy) must never be treated as anonymous.
+fn validate_proxy(raw: &str) -> Result<ureq::Proxy, &'static str> {
+    let proxy = ureq::Proxy::new(raw).map_err(|_| INVALID_PROXY)?;
+    if proxy.username().is_some()
+        || proxy.password().is_some()
+        || proxy
+            .uri()
+            .authority()
+            .is_some_and(|a| a.as_str().contains('@'))
+    {
+        return Err(AUTH_PROXY);
+    }
+    let uri = proxy.uri();
+    let valid_authority = uri.authority().is_some_and(|a| {
+        !a.host().is_empty()
+            && a.as_str().strip_prefix(a.host()).is_some_and(|suffix| {
+                suffix.is_empty()
+                    || suffix.strip_prefix(':').is_some_and(|port| {
+                        !port.is_empty()
+                            && port.bytes().all(|b| b.is_ascii_digit())
+                            && port.parse::<u16>().is_ok_and(|n| n != 0)
+                    })
+            })
+    });
+    if !valid_authority
+        || raw.contains('#')
+        || !matches!(uri.path(), "" | "/")
+        || uri.query().is_some()
+    {
+        return Err(INVALID_PROXY);
+    }
+    Ok(proxy)
+}
+
+fn configured_proxy() -> Result<Option<ureq::Proxy>, &'static str> {
+    // ureq normally skips invalid env values. Fail closed instead; otherwise
+    // a configured route could unexpectedly become a direct connection.
+    let mut first = None;
+    for key in PROXY_ENV {
+        if let Some(raw) = std::env::var_os(key) {
+            let raw = raw.to_str().ok_or(INVALID_PROXY)?;
+            if raw.is_empty() {
+                continue; // conventional explicitly unset value
+            }
+            let parsed = validate_proxy(raw)?;
+            if first.is_none() {
+                first = Some(parsed);
+            }
+        }
+    }
+    // The library attaches NO_PROXY/no_proxy to this proxy and applies those
+    // explicit exclusions when connecting. Do not construct a fresh proxy.
+    let selected = ureq::Proxy::try_from_env();
+    match (first, selected) {
+        (None, None) => Ok(None),
+        (Some(expected), Some(actual))
+            if expected.uri() == actual.uri()
+                && actual.username().is_none()
+                && actual.password().is_none() =>
+        {
+            Ok(Some(actual))
+        }
+        _ => Err(INVALID_PROXY),
+    }
+}
+
 pub fn check() -> Result<ReleaseInfo, &'static str> {
     // No API authorization, user profile data, cookies, redirect, or asset URL.
     // The total duration per fixed request and response bytes are bounded.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
-        .proxy(None)
+        .proxy(configured_proxy()?)
         .max_redirects(0)
         .user_agent(concat!("low-browser/", env!("CARGO_PKG_VERSION")))
         .timeout_global(Some(Duration::from_secs(8)))
@@ -321,6 +399,38 @@ mod tests {
             serde_json::from_value(repo).map_err(|_| "repo")?,
             serde_json::from_value(release).map_err(|_| "release")?,
         )
+    }
+    #[test]
+    fn proxy_accepts_only_anonymous_valid_routes() {
+        for raw in [
+            "http://proxy.test:8080",
+            "https://proxy.test:443",
+            "socks5h://proxy.test:1080",
+        ] {
+            assert!(validate_proxy(raw).is_ok(), "valid proxy rejected");
+        }
+        for raw in [
+            "http://user:example@proxy.test",
+            "http://user@proxy.test",
+            "http://:@proxy.test",
+            "http://@proxy.test",
+            "socks5h://:example@proxy.test",
+        ] {
+            assert!(validate_proxy(raw).is_err(), "userinfo must be rejected");
+        }
+        for raw in [
+            "not a URI",
+            "ftp://proxy.test",
+            "http://proxy.test:0",
+            "http://proxy.test:99999",
+            "http://proxy.test/path",
+            "http://proxy.test/?a=b",
+        ] {
+            assert!(
+                validate_proxy(raw).is_err(),
+                "invalid configured route must fail"
+            );
+        }
     }
     #[test]
     fn checks_identity_and_immutable_stable_release() {

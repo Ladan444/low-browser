@@ -6,9 +6,9 @@ use crate::{
     energy::{Budget, Mode},
     linux_meter::Reading,
 };
-use javascriptcore::prelude::*;
+use javascriptcore::ValueExt;
 use std::time::{Duration, Instant};
-use webkit2gtk::{prelude::*, MediaCaptureState};
+use webkit2gtk::{MediaCaptureState, WebViewExt};
 use wry::WebViewExtUnix;
 
 #[derive(Default)]

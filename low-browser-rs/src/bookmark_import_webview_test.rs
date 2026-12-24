@@ -67,15 +67,41 @@ fn until(
     engine: &mut Engine,
     rx: &mpsc::Receiver<AppEvent>,
     pump: &mut impl FnMut(),
+    stage: &str,
     condition: impl Fn(&Engine) -> bool,
 ) {
+    eprintln!("[native bookmark/CSS] wait: {stage}");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         tick(engine, rx, pump);
         if condition(engine) {
             return;
         }
-        assert!(Instant::now() < deadline, "native bookmark UI timed out");
+        if Instant::now() >= deadline {
+            eprintln!(
+                "[native bookmark/CSS] {stage}: tab={:?}, settings_ready={}, pending_css={}",
+                engine
+                    .active_tab()
+                    .map(|t| (t.instance, t.document, t.loading)),
+                engine.active_settings_document().is_some(),
+                engine.css_extension_pending.is_some()
+            );
+            if stage == "CSS preview received" && engine.active_settings_document().is_some() {
+                let ui = evaluate_active(
+                    engine,
+                    rx,
+                    pump,
+                    r#"
+                    ({ready:document.readyState, wrapper:typeof window.lowInternalSend,
+                    field:!!document.getElementById('lowCssFiles'),
+                    handler:typeof document.getElementById('lowCssFiles')?.onchange,
+                    status:document.getElementById('lowCssStatus')?.textContent})
+                "#,
+                );
+                eprintln!("[native bookmark/CSS] synthetic CSS UI: {ui}");
+            }
+            panic!("native bookmark/CSS UI timed out: {stage}");
+        }
     }
 }
 fn drain(engine: &mut Engine, rx: &mpsc::Receiver<AppEvent>, pump: &mut impl FnMut()) {
@@ -120,6 +146,33 @@ fn evaluate_active(
     }
 }
 
+fn assert_settings_ready(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    stage: &str,
+) {
+    // The Rust load event is necessary but does not by itself prove the
+    // renderer's local settings script finished initializing.
+    let ready = evaluate_active(
+        engine,
+        rx,
+        pump,
+        r#"
+        ({complete:document.readyState==='complete',
+          authenticated:typeof window.lowInternalSend==='function',
+          css:typeof document.getElementById('lowCssFiles')?.onchange==='function',
+          bookmark:!!document.getElementById('bookmarkFile'),
+          datatransfer:typeof DataTransfer==='function'})
+    "#,
+    );
+    assert_eq!(
+        ready,
+        json!({"complete":true,"authenticated":true,"css":true,"bookmark":true,"datatransfer":true}),
+        "settings renderer not ready at {stage}"
+    );
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     let fixture = Fixture::new();
     let path = root.join("state.json");
@@ -133,9 +186,10 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     let mut engine =
         Engine::with_store(spawner, "native import fixture".into(), proxy, store, root);
     engine.start(1100., 760.).unwrap();
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "initial settings load", |e| {
         e.active_settings_document().is_some()
     });
+    assert_settings_ready(&mut engine, &rx, &mut pump, "initial settings");
     let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
         <DT><A HREF="https://fixture.invalid/existing">Overwriting is forbidden</A>
         <DT><A HREF="https://fixture.invalid/new">New &amp; useful</A>
@@ -148,7 +202,13 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         (()=>{{const dt=new DataTransfer();dt.items.add(new File([{encoded}],'synthetic-bookmarks.html',{{type:'text/html'}}));
         const field=document.getElementById('bookmarkFile');field.files=dt.files;field.dispatchEvent(new Event('change',{{bubbles:true}}));}})()
     "#)).unwrap();
-    until(&mut engine, &rx, &mut pump, |e| e.bookmark_import.is_some());
+    until(
+        &mut engine,
+        &rx,
+        &mut pump,
+        "bookmark preview received",
+        |e| e.bookmark_import.is_some(),
+    );
     let plan = engine.bookmark_import.as_ref().unwrap();
     assert_eq!(plan.plan.additions.len(), 1);
     assert_eq!(plan.plan.duplicates, 1);
@@ -161,7 +221,9 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         "preview must not write"
     );
     post(&engine, json!({"cmd":"bookmarks-import-cancel"}));
-    until(&mut engine, &rx, &mut pump, |e| e.bookmark_import.is_none());
+    until(&mut engine, &rx, &mut pump, "bookmark cancellation", |e| {
+        e.bookmark_import.is_none()
+    });
     post(
         &engine,
         json!({"cmd":"bookmarks-import-confirm","request":request,"token":token,"confirmed":true}),
@@ -177,15 +239,19 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         &engine,
         json!({"cmd":"bookmarks-import-preview","request":2,"value":html}),
     );
-    until(&mut engine, &rx, &mut pump, |e| {
-        e.bookmark_import.as_ref().is_some_and(|p| p.request == 2)
-    });
+    until(
+        &mut engine,
+        &rx,
+        &mut pump,
+        "second bookmark preview",
+        |e| e.bookmark_import.as_ref().is_some_and(|p| p.request == 2),
+    );
     let token = engine.bookmark_import.as_ref().unwrap().token.clone();
     post(
         &engine,
         json!({"cmd":"bookmarks-import-confirm","request":2,"token":token,"confirmed":true}),
     );
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "bookmark commit", |e| {
         lock_store(&e.ctx.store).bookmarks().len() == 2
     });
     assert_eq!(
@@ -216,9 +282,13 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         json!({"cmd":"zapret-check","request":10,"confirmed":true}),
     );
     let doc = engine.active_settings_document().unwrap();
-    until(&mut engine, &rx, &mut pump, |e| {
-        e.zapret.verify(doc, 10, "YWJj") == Ok(true)
-    });
+    until(
+        &mut engine,
+        &rx,
+        &mut pump,
+        "Flowseal synthetic metadata verification",
+        |e| e.zapret.verify(doc, 10, "YWJj") == Ok(true),
+    );
     post(
         &engine,
         json!({"cmd":"zapret-verify","request":10,"confirmed":true,"archive":"YWJj"}),
@@ -248,7 +318,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     // A real ordinary page cannot call privileged import or vault commands,
     // even with a token previously returned to a settings document.
     engine.navigate_url(fixture.url.clone());
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "ordinary site load", |e| {
         e.active_tab().is_some_and(|t| !t.loading)
             && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(fixture.url.as_str())
     });
@@ -316,34 +386,51 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     // Browser-native callback path operates with a typed event, not web JSON.
     let id = engine.active_tab().unwrap().instance;
     engine.handle_event(AppEvent::Shortcut(id, crate::ipc_policy::Shortcut::NewTab));
-    until(&mut engine, &rx, &mut pump, |e| {
-        e.tabs.len() == before_tabs + 1
-    });
+    until(
+        &mut engine,
+        &rx,
+        &mut pump,
+        "native new-tab shortcut",
+        |e| {
+            e.tabs.len() == before_tabs + 1
+                && e.active_tab()
+                    .is_some_and(|t| t.instance != id && !t.loading && t.document >= 2)
+                && e.active_view()
+                    .and_then(|v| v.url().ok())
+                    .is_some_and(|u| u.trim_end_matches('/') == view_url("low://home"))
+        },
+    );
     // Real local unpacked CSS-only extension. Exact loopback port limits
     // the style to this server; another listener on the same host is a
     // distinct origin. No arbitrary extension JS ever executes.
+    let home_document = engine.active_tab().unwrap().document;
     engine.navigate_url("low://settings".into());
-    until(&mut engine, &rx, &mut pump, |e| {
-        e.active_settings_document().is_some()
+    until(&mut engine, &rx, &mut pump, "settings for CSS", |e| {
+        e.active_settings_document()
+            .is_some_and(|(_, doc)| doc > home_document)
     });
+    assert_settings_ready(&mut engine, &rx, &mut pump, "settings for CSS");
     let manifest=json!({"manifest_version":3,"name":"Native CSS fixture","version":"1.0","content_scripts":[{"matches":[format!("{}*",fixture.url)],"css":["fixture.css"]}]}).to_string();
     let css = "p{color:#090807!important;}";
     let enc_manifest = serde_json::to_string(&manifest).unwrap();
     let enc_css = serde_json::to_string(css).unwrap();
-    engine
-        .active_view()
-        .unwrap()
-        .evaluate_script(&format!(
+    let transferred = evaluate_active(
+        &mut engine,
+        &rx,
+        &mut pump,
+        &format!(
             r#"
         (()=>{{const dt=new DataTransfer();
         dt.items.add(new File([{enc_manifest}],'manifest.json',{{type:'application/json'}}));
         dt.items.add(new File([{enc_css}],'fixture.css',{{type:'text/css'}}));
         const field=document.getElementById('lowCssFiles');
-        field.files=dt.files;field.dispatchEvent(new Event('change',{{bubbles:true}}));}})()
+        field.files=dt.files;const count=field.files.length;
+        field.dispatchEvent(new Event('change',{{bubbles:true}}));return count;}})()
     "#
-        ))
-        .unwrap();
-    until(&mut engine, &rx, &mut pump, |e| {
+        ),
+    );
+    assert_eq!(transferred, json!(2), "synthetic CSS multiselect transfer");
+    until(&mut engine, &rx, &mut pump, "CSS preview received", |e| {
         e.css_extension_pending.is_some()
     });
     assert!(
@@ -360,7 +447,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         &engine,
         json!({"cmd":"css-extension-confirm","request":request,"token":token,"confirmed":true}),
     );
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "CSS install commit", |e| {
         lock_store(&e.ctx.store).settings().css_extension.is_some()
     });
     assert!(Store::load_path(path.clone())
@@ -379,7 +466,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         Value::Bool(true)
     );
     engine.navigate_url(fixture.url.clone());
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "matching site load", |e| {
         e.active_tab().is_some_and(|t| !t.loading)
             && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(fixture.url.as_str())
     });
@@ -405,7 +492,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         .is_some());
     let other = Fixture::new();
     engine.navigate_url(other.url.clone());
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "different origin load", |e| {
         e.active_tab().is_some_and(|t| !t.loading)
             && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(other.url.as_str())
     });
@@ -419,15 +506,24 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         ),
         Value::Bool(true)
     );
+    let other_document = engine.active_tab().unwrap().document;
     engine.navigate_url("low://settings".into());
-    until(&mut engine, &rx, &mut pump, |e| {
-        e.active_settings_document().is_some()
-    });
+    until(
+        &mut engine,
+        &rx,
+        &mut pump,
+        "settings for CSS removal",
+        |e| {
+            e.active_settings_document()
+                .is_some_and(|(_, doc)| doc > other_document)
+        },
+    );
+    assert_settings_ready(&mut engine, &rx, &mut pump, "settings for CSS removal");
     post(
         &engine,
         json!({"cmd":"css-extension-remove","confirmed":true}),
     );
-    until(&mut engine, &rx, &mut pump, |e| {
+    until(&mut engine, &rx, &mut pump, "CSS remove commit", |e| {
         lock_store(&e.ctx.store).settings().css_extension.is_none()
     });
     assert!(Store::load_path(path)
@@ -437,10 +533,17 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
         .is_none());
     drain(&mut engine, &rx, &mut pump);
     engine.navigate_url(fixture.url.clone());
-    until(&mut engine, &rx, &mut pump, |e| {
-        e.active_tab().is_some_and(|t| !t.loading)
-            && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(fixture.url.as_str())
-    });
+    until(
+        &mut engine,
+        &rx,
+        &mut pump,
+        "matching site after removal",
+        |e| {
+            e.active_tab().is_some_and(|t| !t.loading)
+                && e.active_view().and_then(|v| v.url().ok()).as_deref()
+                    == Some(fixture.url.as_str())
+        },
+    );
     drain(&mut engine, &rx, &mut pump);
     assert_eq!(
         evaluate_active(
