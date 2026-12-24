@@ -33,9 +33,32 @@ impl Fixture {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                         let mut request = [0; 4096];
-                        let _ = stream.read(&mut request);
-                        let body = "<!doctype html><meta charset=utf-8><title>LOW profile isolation fixture</title><p>Local test origin</p>";
-                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                        let count = stream.read(&mut request).unwrap_or_default();
+                        let request = String::from_utf8_lossy(&request[..count]);
+                        let valid = |v: &str| {
+                            ["profile-0", "profile-1", "profile-2", "profile-3"].contains(&v)
+                        };
+                        let set = request
+                            .lines()
+                            .next()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .and_then(|target| target.strip_prefix("/?set="))
+                            .filter(|v| valid(v));
+                        let sent = request
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("Cookie"))
+                            .and_then(|(_, values)| {
+                                values
+                                    .split(';')
+                                    .map(str::trim)
+                                    .find_map(|v| v.strip_prefix("low_http="))
+                            })
+                            .filter(|v| valid(v))
+                            .unwrap_or_default();
+                        let body = format!("<!doctype html><meta charset=utf-8><title>LOW profile isolation fixture</title><p id='http-cookie' data-marker='{sent}'>Local test origin</p>");
+                        let set_cookie = set.map(|v| format!("Set-Cookie: low_http={v}; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax\r\n")).unwrap_or_default();
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{}", body.len(), set_cookie, body);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5))
@@ -127,7 +150,7 @@ fn probe(view: &WebView, marker: Option<&str>, pump: &mut impl FnMut()) -> Value
         }}
         const indexed=await new Promise((ok,fail)=>{{const q=db.transaction('storage').objectStore('storage').get('marker');q.onsuccess=()=>ok(q.result??null);q.onerror=()=>fail(q.error);}});
         db.close();
-        window.__lowProbe={{cookie:document.cookie.split('; ').find(x=>x.startsWith('low_probe='))?.slice(10)??null,local:localStorage.getItem('low_probe'),indexed}};
+        window.__lowProbe={{cookie:document.cookie.split('; ').find(x=>x.startsWith('low_probe='))?.slice(10)??null,local:localStorage.getItem('low_probe'),indexed,http:document.getElementById('http-cookie')?.dataset.marker||null}};
       }}catch(error){{window.__lowProbe={{error:String(error),url:location.href,origin:location.origin}};}}}})();
       true
     "#
@@ -146,7 +169,7 @@ fn probe(view: &WebView, marker: Option<&str>, pump: &mut impl FnMut()) -> Value
 }
 
 fn expected(marker: Option<&str>) -> Value {
-    serde_json::json!({"cookie":marker,"local":marker,"indexed":marker})
+    serde_json::json!({"cookie":marker,"local":marker,"indexed":marker,"http":marker})
 }
 
 fn exercise(
@@ -190,6 +213,11 @@ fn exercise(
             "fresh profile {i}"
         );
         let marker = format!("profile-{i}");
+        let set_url = format!("{}?set={marker}", fixture.url);
+        view.load_url(&set_url).unwrap();
+        await_document(&view, &set_url, &mut pump);
+        view.load_url(&fixture.url).unwrap();
+        await_document(&view, &fixture.url, &mut pump);
         assert_eq!(
             probe(&view, Some(&marker), &mut pump),
             expected(Some(&marker))
@@ -205,6 +233,11 @@ fn exercise(
                 cookie.expires_datetime().is_some(),
                 "fixture cookie must be persistent"
             );
+            let http = cookies
+                .iter()
+                .find(|c| c.name() == "low_http")
+                .expect("server HttpOnly cookie");
+            assert!(http.expires_datetime().is_some() && http.http_only() == Some(true));
         }
         contexts.push(context);
         views.push(view);
@@ -244,6 +277,10 @@ fn exercise(
         }
     }
     for profile in profiles {
+        #[cfg(windows)]
+        if !profile.info().temporary {
+            cookie_db_summary(profile.webview_dir());
+        }
         let path = profile.path().to_path_buf();
         let temporary = profile.info().temporary;
         // A runtime may still hold handles after the last view closes. The production
@@ -257,22 +294,160 @@ fn exercise(
             assert!(path.exists());
         }
     }
-    // A real re-open with a fresh context must restore ordinary persistent storage.
+    // LOW starts a separate application process per profile; restart via the
+    // test binary, rather than re-initializing environments in this STA.
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "profile_webview_test::profile_webview_reopen_child",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("LOW_TEST_PROFILE_ROOT", root.path())
+        .env("LOW_TEST_PROFILE_URL", &fixture.url)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "fresh process profile restore: {}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "child fixture did not run"
+    );
+}
+
+#[cfg(windows)]
+fn cookie_db_summary(dir: &std::path::Path) {
+    // Read only synthetic fixture metadata after confirmed browser shutdown;
+    // never print cookie values or an encryption key.
+    let db = dir.join("EBWebView/Default/Network/Cookies");
+    let state = dir.join("EBWebView/Local State");
+    eprintln!(
+        "fixture Cookies database exists={} size={}, Local State exists={}",
+        db.is_file(),
+        db.metadata().map_or(0, |m| m.len()),
+        state.is_file()
+    );
+    if let Ok(result)=std::process::Command::new("python").args(["-c", r#"
+import sqlite3,sys,pathlib
+p=pathlib.Path(sys.argv[1])
+if p.is_file():
+  con=sqlite3.connect(p.as_uri()+'?mode=ro', uri=True)
+  print('fixture cookie DB metadata:', con.execute("select name,is_persistent,length(encrypted_value),length(value) from cookies where name in ('low_http','low_probe')").fetchall())
+"#]).arg(&db).output(){
+        eprintln!("{}",String::from_utf8_lossy(&result.stdout));
+    }
+}
+
+fn reopen_profiles(
+    root: &std::path::Path,
+    url: &str,
+    mut create: impl FnMut(WebViewBuilder<'_>) -> wry::Result<WebView>,
+    mut pump: impl FnMut(),
+) {
     for (i, id) in ["work", "personal"].into_iter().enumerate() {
-        let profile = ProfileSession::open(root.path(), Selection::from_id(id).unwrap()).unwrap();
+        let profile = ProfileSession::open(root, Selection::from_id(id).unwrap()).unwrap();
         let mut context = WebContext::new(Some(profile.webview_dir().to_path_buf()));
-        let (view, ready) = make(&mut context);
-        await_value(&ready, &mut pump);
-        await_document(&view, &fixture.url, &mut pump);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let view = create(
+            WebViewBuilder::new_with_web_context(&mut context)
+                .with_url(url)
+                .with_on_page_load_handler(move |event, _| {
+                    if matches!(event, wry::PageLoadEvent::Finished) {
+                        let _ = ready_tx.send(());
+                    }
+                }),
+        )
+        .unwrap();
+        await_value(&ready_rx, &mut pump);
+        await_document(&view, url, &mut pump);
         let marker = format!("profile-{i}");
+        #[cfg(windows)]
+        {
+            let names: Vec<_> = view
+                .cookies_for_url(url)
+                .unwrap()
+                .iter()
+                .map(|c| (c.name().to_owned(), c.expires_datetime().is_some()))
+                .collect();
+            eprintln!("reopened synthetic CookieManager: {names:?}");
+        }
         assert_eq!(
             probe(&view, None, &mut pump),
             expected(Some(&marker)),
-            "persistent profile re-open"
+            "persistent profile re-open in new application process"
         );
+        #[cfg(windows)]
+        let exit = crate::windows_shutdown::BrowserExit::capture(std::iter::once(&view));
         drop(view);
         drop(context);
+        #[cfg(windows)]
+        assert!(
+            exit.wait(Duration::from_secs(30), &mut pump),
+            "child normal shutdown"
+        );
         profile.close().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "child of profile_webview_isolation; native desktop and synthetic fixture only"]
+fn profile_webview_reopen_child() {
+    let root = std::env::var_os("LOW_TEST_PROFILE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("parent fixture root");
+    let url = std::env::var("LOW_TEST_PROFILE_URL").expect("parent fixture url");
+    assert!(url.starts_with("http://127.0.0.1:"));
+    #[cfg(windows)]
+    {
+        use winit::{
+            event_loop::EventLoop,
+            platform::{pump_events::EventLoopExtPumpEvents, windows::EventLoopBuilderExtWindows},
+            window::Window,
+        };
+        let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        #[allow(deprecated)]
+        let window = events
+            .create_window(
+                Window::default_attributes()
+                    .with_title("LOW reopen fixture")
+                    .with_visible(false),
+            )
+            .unwrap();
+        reopen_profiles(
+            &root,
+            &url,
+            |builder| builder.build_as_child(&window),
+            || {
+                let _ = events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
+            },
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use wry::WebViewBuilderExtUnix;
+        gtk::init().unwrap();
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let fixed = gtk::Fixed::new();
+        window.add(&fixed);
+        window.show_all();
+        reopen_profiles(
+            &root,
+            &url,
+            |builder| builder.build_gtk(&fixed),
+            || {
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            },
+        );
+        window.close();
     }
 }
 
