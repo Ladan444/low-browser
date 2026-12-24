@@ -45,6 +45,18 @@ pub fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Legacy saved URLs are data, not executable links. An imported or manually
+/// modified state file must not create javascript:/data: anchors in a
+/// privileged LOW document. Keep the title and removal control for recovery.
+fn saved_link(url: &str, title: &str) -> String {
+    let title = escape(title);
+    if crate::ipc_policy::trusted_link(crate::ipc_policy::Source::Internal, url) {
+        format!("<a href=\"{}\">{title}</a>", escape(url))
+    } else {
+        format!("<span class=\"muted\">{title} [недопустимый адрес]</span>")
+    }
+}
+
 fn shell(title: &str, crumb: &str, content: String, settings: &Settings) -> String {
     format!(
         "<!doctype html>\n<html lang=\"ru\" data-theme=\"{theme}\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -77,11 +89,7 @@ fn page_home(ctx: &PageCtx) -> String {
     } else {
         let mut out = String::from("<ul class=\"list\">");
         for b in ctx.bookmarks.iter().take(6) {
-            out.push_str(&format!(
-                "<li><a href=\"{url}\">{title}</a></li>",
-                url = escape(&b.url),
-                title = escape(&b.title)
-            ));
+            out.push_str(&format!("<li>{}</li>", saved_link(&b.url, &b.title)));
         }
         out.push_str("</ul>");
         out
@@ -263,6 +271,24 @@ fn page_settings(ctx: &PageCtx) -> String {
         include_str!("../assets/bookmark-import.html"),
         include_str!("../assets/bookmark-import.js")
     );
+    let installed_css = s
+        .css_extension
+        .as_ref()
+        .map(|p| {
+            format!(
+                "<p>Установлен: <b>{}</b> · {} · {}</p>",
+                escape(&p.name),
+                escape(&p.version),
+                escape(&p.origins().join(", "))
+            )
+        })
+        .unwrap_or_else(|| "<p>CSS-пакет не установлен.</p>".into());
+    let css_extension = format!(
+        "{}{}<script>{}</script>",
+        installed_css,
+        include_str!("../assets/css-extension.html"),
+        include_str!("../assets/css-extension.js")
+    );
     let block_label = if s.block_ads { "ВКЛ" } else { "ВЫКЛ" };
     let block_cmd = if s.block_ads { "false" } else { "true" };
     let content = format!(
@@ -312,6 +338,7 @@ fn page_settings(ctx: &PageCtx) -> String {
          Рекламные блоки скрываются автоматически и до загрузки страницы (насколько это позволяет системный движок).</p>\n\
          <div class=\"choices\"><button class=\"choice{active}\" onclick=\"send({{cmd:'set-block-ads', value:'{next}'}})\">БЛОКИРОВКА: {state}</button></div>\n\
          {bookmark_import}\n\
+         {css_extension}\n\
          <h2>[ ДАННЫЕ ]</h2>\n\
          <div class=\"choices\">\n  \
            <button onclick=\"send({{cmd:'clear-history'}})\">ОЧИСТИТЬ ИСТОРИЮ</button>\n  \
@@ -321,6 +348,7 @@ fn page_settings(ctx: &PageCtx) -> String {
          <p class=\"muted small\">файл состояния: state.json в папке текущего постоянного профиля (см. about)</p>",
         profiles = profile_controls(),
         bookmark_import = bookmark_import,
+        css_extension = css_extension,
         engines = engine_html,
         themes = theme_html,
         appearance = appearance,
@@ -346,11 +374,12 @@ fn page_bookmarks(ctx: &PageCtx) -> String {
         content.push_str("<ul class=\"list\">");
         for b in &ctx.bookmarks {
             content.push_str(&format!(
-                "<li class=\"row\"><a href=\"{url}\">{title}</a><span class=\"muted\">{host}</span>\
+                "<li class=\"row\">{link}<span class=\"muted\">{host}</span>\
                  <button class=\"danger\" data-remove=\"{enc}\">УДАЛИТЬ</button></li>",
-                url = escape(&b.url),
-                title = escape(&b.title),
-                host = escape(&crate::privacy::Blocklist::host_of(&b.url).unwrap_or_else(|| b.url.clone())),
+                link = saved_link(&b.url, &b.title),
+                host = escape(
+                    &crate::privacy::Blocklist::host_of(&b.url).unwrap_or_else(|| b.url.clone())
+                ),
                 enc = escape(&b.url)
             ));
         }
@@ -370,9 +399,8 @@ fn page_history(ctx: &PageCtx) -> String {
         content.push_str("<ul class=\"list\">");
         for h in &ctx.history {
             content.push_str(&format!(
-                "<li class=\"row\"><a href=\"{url}\">{title}</a><span class=\"muted\">{time}</span></li>",
-                url = escape(&h.url),
-                title = escape(&h.title),
+                "<li class=\"row\">{link}<span class=\"muted\">{time}</span></li>",
+                link = saved_link(&h.url, &h.title),
                 time = format_time(h.time)
             ));
         }
@@ -519,5 +547,74 @@ mod tests {
         assert!(settings.contains("appearanceState"));
         assert!(settings.contains("set-custom-theme"));
         assert!(settings.contains("set-ascii-art"));
+    }
+    #[test]
+    fn legacy_urls_are_not_executable_links() {
+        let invalid = [
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "file:///tmp/test",
+            "https://user:pass@example.test/",
+        ];
+        let valid = [
+            "http://example.test/",
+            "https://example.test/",
+            "low://help",
+        ];
+        let bookmarks = invalid
+            .iter()
+            .chain(valid.iter())
+            .map(|url| Bookmark {
+                title: "<legacy>".into(),
+                url: (*url).into(),
+            })
+            .collect::<Vec<_>>();
+        let history = bookmarks
+            .iter()
+            .map(|b| HistoryEntry {
+                title: b.title.clone(),
+                url: b.url.clone(),
+                time: 0,
+            })
+            .collect();
+        let ctx = PageCtx {
+            session: "test".into(),
+            tab_count: 1,
+            blocked: 0,
+            blocklist_size: 0,
+            settings: Settings::default(),
+            bookmarks,
+            history,
+        };
+        for url in ["low://home", "low://bookmarks", "low://history"] {
+            let html = render(url, &ctx);
+            for bad in invalid {
+                assert!(
+                    !html.contains(&format!("href=\"{}\"", escape(bad))),
+                    "{url}: {bad}"
+                );
+            }
+            assert!(html.contains("недопустимый адрес"));
+            // Home only lists the first six items; other pages list all.
+            for ok in valid
+                .into_iter()
+                .take(if url == "low://home" { 2 } else { 3 })
+            {
+                assert!(
+                    html.contains(&format!("href=\"{}\"", escape(ok))),
+                    "{url}: {ok}"
+                );
+            }
+            if url == "low://bookmarks" {
+                for bad in invalid {
+                    assert!(
+                        html.contains(&format!("data-remove=\"{}\"", escape(bad))),
+                        "legacy entry remains removable"
+                    );
+                }
+            }
+        }
+        assert!(!saved_link("java\nscript:alert(1)", "<legacy>").contains("href="));
+        assert!(saved_link("low://help", "Help").contains("href=\"low://help\""));
     }
 }

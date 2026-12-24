@@ -93,6 +93,8 @@ pub struct Settings {
     pub custom_palette: Option<Palette>,
     #[serde(default, deserialize_with = "read_ascii")]
     pub ascii_art: Option<AsciiArt>,
+    #[serde(default, deserialize_with = "read_css_extension")]
+    pub css_extension: Option<crate::css_extension::CssExtension>,
     #[serde(default, deserialize_with = "read_budget")]
     pub power: crate::energy::Budget,
 }
@@ -109,6 +111,17 @@ fn read_ascii<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AsciiArt>
     Ok(serde_json::from_value::<AsciiArt>(value)
         .ok()
         .filter(AsciiArt::valid))
+}
+
+fn read_css_extension<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::css_extension::CssExtension>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(
+        serde_json::from_value::<crate::css_extension::CssExtension>(value)
+            .ok()
+            .filter(crate::css_extension::CssExtension::valid),
+    )
 }
 
 impl Settings {
@@ -148,6 +161,7 @@ impl Default for Settings {
             theme: Theme::default(),
             custom_palette: None,
             ascii_art: None,
+            css_extension: None,
             power: Default::default(),
         }
     }
@@ -328,6 +342,22 @@ impl Store {
             true
         } else {
             self.disk.settings.ascii_art = old;
+            false
+        }
+    }
+
+    pub fn set_css_extension(
+        &mut self,
+        package: Option<crate::css_extension::CssExtension>,
+    ) -> bool {
+        if package.as_ref().is_some_and(|p| !p.valid()) {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.disk.settings.css_extension, package);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.css_extension = old;
             false
         }
     }

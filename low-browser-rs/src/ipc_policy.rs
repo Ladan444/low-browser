@@ -93,6 +93,10 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "bookmarks-import-preview"
                 | "bookmarks-import-confirm"
                 | "bookmarks-import-cancel"
+                | "css-extension-preview"
+                | "css-extension-confirm"
+                | "css-extension-cancel"
+                | "css-extension-remove"
         ),
     }
 }

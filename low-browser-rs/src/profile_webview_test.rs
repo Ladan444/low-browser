@@ -13,6 +13,52 @@ use std::{
 };
 use wry::{WebContext, WebView, WebViewBuilder};
 
+// TCP is a byte stream, not a message. Wait for the complete HTTP header
+// block so fragmented/repeated Cookie headers cannot create false negatives.
+fn read_headers(reader: &mut impl Read) -> Option<String> {
+    let mut buffer = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = reader.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+        if buffer.len() > 16 * 1024 {
+            return None;
+        }
+        if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            return String::from_utf8(buffer[..end].to_vec()).ok();
+        }
+    }
+}
+fn http_cookie(headers: &str) -> Option<&str> {
+    headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("Cookie"))
+        .flat_map(|(_, values)| values.split(';').map(str::trim))
+        .find_map(|value| value.strip_prefix("low_http="))
+}
+#[test]
+fn fixture_waits_for_fragmented_cookie_headers() {
+    struct Fragments<'a>(&'a [u8]);
+    impl Read for Fragments<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = buffer.len().min(self.0.len()).min(5);
+            buffer[..count].copy_from_slice(&self.0[..count]);
+            self.0 = &self.0[count..];
+            Ok(count)
+        }
+    }
+    let raw=b"GET / HTTP/1.1\r\nHost: fixture.invalid\r\nCookie: low_probe=profile-1\r\ncookie: other=value; low_http=profile-1\r\n\r\n";
+    let header = read_headers(&mut Fragments(raw)).unwrap();
+    assert_eq!(http_cookie(&header), Some("profile-1"));
+    assert!(read_headers(&mut Fragments(
+        b"GET / HTTP/1.1\r\nCookie: low_http=profile-1"
+    ))
+    .is_none());
+}
 struct Fixture {
     url: String,
     stop: Arc<AtomicBool>,
@@ -32,9 +78,9 @@ impl Fixture {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                        let mut request = [0; 4096];
-                        let count = stream.read(&mut request).unwrap_or_default();
-                        let request = String::from_utf8_lossy(&request[..count]);
+                        let Some(request) = read_headers(&mut stream) else {
+                            continue;
+                        };
                         let valid = |v: &str| {
                             ["profile-0", "profile-1", "profile-2", "profile-3"].contains(&v)
                         };
@@ -44,16 +90,7 @@ impl Fixture {
                             .and_then(|line| line.split_whitespace().nth(1))
                             .and_then(|target| target.strip_prefix("/?set="))
                             .filter(|v| valid(v));
-                        let sent = request
-                            .lines()
-                            .filter_map(|line| line.split_once(':'))
-                            .find(|(name, _)| name.eq_ignore_ascii_case("Cookie"))
-                            .and_then(|(_, values)| {
-                                values
-                                    .split(';')
-                                    .map(str::trim)
-                                    .find_map(|v| v.strip_prefix("low_http="))
-                            })
+                        let sent = http_cookie(&request)
                             .filter(|v| valid(v))
                             .unwrap_or_default();
                         let body = format!("<!doctype html><meta charset=utf-8><title>LOW profile isolation fixture</title><p id='http-cookie' data-marker='{sent}'>Local test origin</p>");
@@ -444,12 +481,19 @@ fn reopen_profiles(
         let marker = format!("profile-{i}");
         #[cfg(windows)]
         {
-            let names: Vec<_> = view
-                .cookies_for_url(url)
-                .unwrap()
+            let cookies = view.cookies_for_url(url).unwrap();
+            let names: Vec<_> = cookies
                 .iter()
                 .map(|c| (c.name().to_owned(), c.expires_datetime().is_some()))
                 .collect();
+            assert!(
+                cookies.iter().any(|c| c.name() == "low_http"
+                    && c.value() == marker
+                    && c.http_only() == Some(true)
+                    && c.expires_datetime().is_some()),
+                "native persisted HttpOnly cookie missing or incorrect"
+            );
+
             eprintln!("reopened synthetic CookieManager: {names:?}");
         }
         assert_eq!(
@@ -703,12 +747,16 @@ fn profile_webview_control_child() {
             expected(Some("profile-0"))
         );
     } else {
-        let names: Vec<_> = view
-            .cookies_for_url(&url)
-            .unwrap()
-            .iter()
-            .map(|c| c.name().to_owned())
-            .collect();
+        let cookies = view.cookies_for_url(&url).unwrap();
+        let names: Vec<_> = cookies.iter().map(|c| c.name().to_owned()).collect();
+        assert!(
+            cookies.iter().any(|c| c.name() == "low_http"
+                && c.value() == "profile-0"
+                && c.http_only() == Some(true)
+                && c.expires_datetime().is_some()),
+            "control persisted HttpOnly cookie missing or incorrect"
+        );
+
         eprintln!("control CookieManager retrieved names {names:?}");
         assert_eq!(
             probe(&view, None, &mut pump),

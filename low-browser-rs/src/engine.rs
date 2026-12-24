@@ -59,6 +59,15 @@ pub enum CommandOutcome {
     Exit,
 }
 
+struct PendingCssExtension {
+    instance: u64,
+    document: u64,
+    request: u64,
+    token: String,
+    expires: std::time::Instant,
+    package: crate::css_extension::CssExtension,
+}
+
 struct TabView {
     id: u64,
     url: String,
@@ -137,6 +146,7 @@ pub struct Engine {
     vault_ready: bool,
     password_import: Option<PendingPasswordImport>,
     bookmark_import: Option<PendingBookmarkImport>,
+    css_extension_pending: Option<PendingCssExtension>,
     #[cfg(windows)]
     governor: adaptive::Governor,
     #[cfg(windows)]
@@ -230,6 +240,17 @@ fn content_bounds(w: f64, h: f64, layout: TabLayout, expanded: bool) -> Rect {
 }
 
 // WebView2 maps the initial custom URL, but load_url passes through unchanged.
+fn refresh_css_style(ctx: &SpawnCtx, view: &wry::WebView) {
+    if let Some(script) = view.url().ok().and_then(|url| {
+        crate::css_extension::site_script(
+            lock_store(&ctx.store).settings().css_extension.as_ref(),
+            &url,
+        )
+    }) {
+        let _ = view.evaluate_script(&script);
+    }
+}
+
 fn view_url(url: &str) -> String {
     if cfg!(windows) && url.starts_with("low://") {
         url.replacen("low://", "http://low.", 1)
@@ -454,6 +475,7 @@ impl Engine {
             vault_ready: false,
             password_import: None,
             bookmark_import: None,
+            css_extension_pending: None,
             #[cfg(windows)]
             governor: Default::default(),
             #[cfg(windows)]
@@ -710,6 +732,7 @@ impl Engine {
             if previous != id || !live {
                 let _ = view.set_visible(true);
             }
+            refresh_css_style(&self.ctx, view);
             let _=view.evaluate_script("requestAnimationFrame(()=>requestAnimationFrame(()=>window.dispatchEvent(new Event('resize'))))");
             let _ = view.focus();
         }
@@ -775,6 +798,7 @@ impl Engine {
             self.resize_active();
             if let Some(view) = self.active_view() {
                 let _ = view.set_visible(true);
+                refresh_css_style(&self.ctx, view);
             }
         }
         self.sync_chrome();
@@ -824,6 +848,14 @@ impl Engine {
                 {
                     self.bookmark_import = None;
                 }
+                if loading
+                    && self
+                        .css_extension_pending
+                        .as_ref()
+                        .is_some_and(|p| p.instance == instance)
+                {
+                    self.css_extension_pending = None;
+                }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.owns(instance)) {
                     tab.loading = loading;
                     #[cfg(windows)]
@@ -839,6 +871,9 @@ impl Engine {
                             .filter(|u| crate::energy::restorable(u))
                         {
                             tab.url = url;
+                        }
+                        if let Some(view) = &tab.view {
+                            refresh_css_style(&self.ctx, view);
                         }
                     }
                     self.sync_chrome();
@@ -947,6 +982,89 @@ impl Engine {
                 r#"if(location.href.replace(/\/+$/,'')==={expected})window.{function}?.({payload})"#
             );
             let _ = view.evaluate_script(&script);
+        }
+    }
+
+    fn css_extension_command(&mut self, cmd: &str, msg: &Value) {
+        let Some((instance, document)) = self.active_settings_document() else {
+            return;
+        };
+        let request = msg
+            .get("request")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        match cmd {
+            "css-extension-preview" => {
+                self.css_extension_pending = None;
+                let manifest = msg.get("manifest").and_then(Value::as_str).unwrap_or("");
+                let files = msg
+                    .get("files")
+                    .cloned()
+                    .and_then(|v| {
+                        serde_json::from_value::<std::collections::BTreeMap<String, String>>(v).ok()
+                    })
+                    .unwrap_or_default();
+                match crate::css_extension::CssExtension::from_local(manifest, &files) {
+                    Ok(package) => {
+                        let mut random = [0u8; 16];
+                        if getrandom::fill(&mut random).is_err() {
+                            return;
+                        }
+                        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+                        let reply = json!({"request":request,"name":package.name,"version":package.version,"origins":package.origins(),"token":token});
+                        self.css_extension_pending = Some(PendingCssExtension {
+                            instance,
+                            document,
+                            request,
+                            token,
+                            expires: std::time::Instant::now()
+                                + std::time::Duration::from_secs(120),
+                            package,
+                        });
+                        self.bookmark_reply("lowCssPreview", &reply);
+                    }
+                    Err(error) => self
+                        .bookmark_reply("lowCssPreview", &json!({"request":request,"error":error})),
+                }
+            }
+            "css-extension-cancel" => self.css_extension_pending = None,
+            "css-extension-confirm" => {
+                let Some(plan) = self.css_extension_pending.take() else {
+                    return;
+                };
+                if msg.get("confirmed") != Some(&Value::Bool(true))
+                    || msg.get("token").and_then(Value::as_str) != Some(plan.token.as_str())
+                    || plan.instance != instance
+                    || plan.document != document
+                    || plan.request != request
+                    || std::time::Instant::now() >= plan.expires
+                {
+                    return;
+                }
+                let saved = lock_store(&self.ctx.store).set_css_extension(Some(plan.package));
+                self.css_extension_saved(saved);
+            }
+            "css-extension-remove" if msg.get("confirmed") == Some(&Value::Bool(true)) => {
+                self.css_extension_pending = None;
+                let saved = lock_store(&self.ctx.store).set_css_extension(None);
+                self.css_extension_saved(saved);
+            }
+            _ => {}
+        }
+    }
+
+    fn css_extension_saved(&mut self, saved: bool) {
+        if saved {
+            for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                refresh_css_style(&self.ctx, view);
+            }
+            self.bookmark_reply("lowCssSaved", &json!({"saved":true}));
+            self.set_status("[ ok ] CSS-пакет сохранён".into());
+            self.reload_internal_if_active();
+        } else {
+            self.bookmark_reply("lowCssSaved", &json!({"saved":false}));
+            self.set_status("[ error ] CSS-пакет не сохранён".into());
+            self.sync_chrome();
         }
     }
 
@@ -1391,6 +1509,12 @@ impl Engine {
         ) {
             if settings && !chrome {
                 self.bookmark_import_command(cmd, &message);
+            }
+            return CommandOutcome::Done;
+        }
+        if cmd.starts_with("css-extension-") {
+            if settings {
+                self.css_extension_command(cmd, &message);
             }
             return CommandOutcome::Done;
         }

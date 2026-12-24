@@ -11,6 +11,7 @@
 mod appearance;
 mod assets;
 mod bookmark_import;
+mod css_extension;
 mod energy;
 mod engine;
 mod ipc_policy;

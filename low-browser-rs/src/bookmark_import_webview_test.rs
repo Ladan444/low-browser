@@ -93,6 +93,33 @@ fn post(engine: &Engine, msg: Value) {
         .unwrap();
 }
 
+fn evaluate_active(
+    engine: &mut Engine,
+    rx: &mpsc::Receiver<AppEvent>,
+    pump: &mut impl FnMut(),
+    script: &str,
+) -> Value {
+    let (tx, result) = mpsc::channel();
+    engine
+        .active_view()
+        .unwrap()
+        .evaluate_script_with_callback(script, move |value| {
+            let _ = tx.send(value);
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tick(engine, rx, pump);
+        if let Ok(value) = result.try_recv() {
+            return serde_json::from_str(&value).expect("native JSON callback");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native site evaluation timed out"
+        );
+    }
+}
+
 fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: impl FnMut()) {
     let fixture = Fixture::new();
     let path = root.join("state.json");
@@ -212,7 +239,7 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     drain(&mut engine, &rx, &mut pump);
     assert!(engine.bookmark_import.is_none());
     assert!(engine.vault.is_none());
-    assert_eq!(Store::load_path(path).unwrap().bookmarks().len(), 2);
+    assert_eq!(Store::load_path(path.clone()).unwrap().bookmarks().len(), 2);
     assert_eq!(engine.tabs.len(), before_tabs);
     assert_eq!(engine.active_view().unwrap().url().unwrap(), before_url);
     let store = lock_store(&engine.ctx.store);
@@ -227,6 +254,138 @@ fn exercise(spawner: Box<dyn ChildSpawner>, root: &std::path::Path, mut pump: im
     until(&mut engine, &rx, &mut pump, |e| {
         e.tabs.len() == before_tabs + 1
     });
+    // Real local unpacked CSS-only extension. Exact loopback port limits
+    // the style to this server; another listener on the same host is a
+    // distinct origin. No arbitrary extension JS ever executes.
+    engine.navigate_url("low://settings".into());
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_settings_document().is_some()
+    });
+    let manifest=json!({"manifest_version":3,"name":"Native CSS fixture","version":"1.0","content_scripts":[{"matches":[format!("{}*",fixture.url)],"css":["fixture.css"]}]}).to_string();
+    let css = "p{color:#090807!important;}";
+    let enc_manifest = serde_json::to_string(&manifest).unwrap();
+    let enc_css = serde_json::to_string(css).unwrap();
+    engine
+        .active_view()
+        .unwrap()
+        .evaluate_script(&format!(
+            r#"
+        (()=>{{const dt=new DataTransfer();
+        dt.items.add(new File([{enc_manifest}],'manifest.json',{{type:'application/json'}}));
+        dt.items.add(new File([{enc_css}],'fixture.css',{{type:'text/css'}}));
+        const field=document.getElementById('lowCssFiles');
+        field.files=dt.files;field.dispatchEvent(new Event('change',{{bubbles:true}}));}})()
+    "#
+        ))
+        .unwrap();
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.css_extension_pending.is_some()
+    });
+    assert!(
+        lock_store(&engine.ctx.store)
+            .settings()
+            .css_extension
+            .is_none(),
+        "preview only"
+    );
+    let plan = engine.css_extension_pending.as_ref().unwrap();
+    let token = plan.token.clone();
+    let request = plan.request;
+    post(
+        &engine,
+        json!({"cmd":"css-extension-confirm","request":request,"token":token,"confirmed":true}),
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        lock_store(&e.ctx.store).settings().css_extension.is_some()
+    });
+    assert!(Store::load_path(path.clone())
+        .unwrap()
+        .settings()
+        .css_extension
+        .is_some());
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_active(
+            &mut engine,
+            &rx,
+            &mut pump,
+            "document.querySelector('style[data-low-css-extension]')===null"
+        ),
+        Value::Bool(true)
+    );
+    engine.navigate_url(fixture.url.clone());
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+            && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(fixture.url.as_str())
+    });
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_active(
+            &mut engine,
+            &rx,
+            &mut pump,
+            "getComputedStyle(document.querySelector('p')).color === 'rgb(9, 8, 7)'"
+        ),
+        Value::Bool(true)
+    );
+    // Ordinary web content cannot change extension settings.
+    post(
+        &engine,
+        json!({"cmd":"css-extension-remove","confirmed":true}),
+    );
+    drain(&mut engine, &rx, &mut pump);
+    assert!(lock_store(&engine.ctx.store)
+        .settings()
+        .css_extension
+        .is_some());
+    let other = Fixture::new();
+    engine.navigate_url(other.url.clone());
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+            && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(other.url.as_str())
+    });
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_active(
+            &mut engine,
+            &rx,
+            &mut pump,
+            "document.querySelector('style[data-low-css-extension]')===null"
+        ),
+        Value::Bool(true)
+    );
+    engine.navigate_url("low://settings".into());
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_settings_document().is_some()
+    });
+    post(
+        &engine,
+        json!({"cmd":"css-extension-remove","confirmed":true}),
+    );
+    until(&mut engine, &rx, &mut pump, |e| {
+        lock_store(&e.ctx.store).settings().css_extension.is_none()
+    });
+    assert!(Store::load_path(path)
+        .unwrap()
+        .settings()
+        .css_extension
+        .is_none());
+    drain(&mut engine, &rx, &mut pump);
+    engine.navigate_url(fixture.url.clone());
+    until(&mut engine, &rx, &mut pump, |e| {
+        e.active_tab().is_some_and(|t| !t.loading)
+            && e.active_view().and_then(|v| v.url().ok()).as_deref() == Some(fixture.url.as_str())
+    });
+    drain(&mut engine, &rx, &mut pump);
+    assert_eq!(
+        evaluate_active(
+            &mut engine,
+            &rx,
+            &mut pump,
+            "document.querySelector('style[data-low-css-extension]')===null"
+        ),
+        Value::Bool(true)
+    );
     #[cfg(windows)]
     let exit = engine.browser_exit();
     drop(engine);
