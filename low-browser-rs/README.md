@@ -1,138 +1,195 @@
 # LOW-BROWSER
 
-Браузер на Rust с терминальной оболочкой. Введите `/help` для просмотра команд или `/settings` для выбора положения вкладок. Переключение между тёмной и светлой DITHER NOIR доступно в /settings, выбор хранится локально. Компактный режим доступен слева и справа. В Windows панель раскрывается поверх страницы.
+**English** · [Русский](README.ru.md)
 
-## Архитектура
+A Rust browser with a terminal-style shell. Type `/help` to see the available commands, or `/settings` to configure the browser. The tab bar can be placed at the top, bottom, left or right. Compact mode is available on either side; on Windows the expanded bar overlays the page. The selected DITHER NOIR theme is saved locally.
 
-| Слой | Чем сделан |
+The published stable release is v0.0.5. The [0.0.6 candidate](#006-candidate) section describes changes for the next version, not features of an already published binary.
+
+<a name="архитектура"></a>
+## Architecture
+
+| Layer | Implementation |
 | --- | --- |
-| Окно и события | winit 0.30 (Windows/macOS) / tao + gtk (Linux) |
-| Рендеринг страниц | системный движок ОС через wry 0.58 (WebView2 — это Chromium с кодеками на Windows — первая платформа; WKWebView на macOS; WebKitGTK на Linux) |
-| Оболочка (вкладки, адрес) | статический HTML/CSS/JS, отрисованный в дочернем webview; JS говорит с Rust через `window.ipc` |
-| Вкладки | запись вкладки с адресом и заголовком, WebView освобождается при выгрузке |
-| Блокировка | встроенный список доменов (hosts-формат) + косметический CSS до загрузки страницы + пользовательский `blocklist.txt` |
-| Хранение | `config/state.json` в каталоге данных (см. ниже) |
+| Window and events | winit 0.30 (Windows/macOS) / tao + GTK (Linux) |
+| Page rendering | system engine through wry 0.58: WebView2 (Chromium) on Windows, WebKitGTK on Linux, WKWebView on macOS |
+| Shell (tabs and address bar) | static HTML/CSS/JS inside a child WebView, communicating with Rust through IPC |
+| Tabs | records containing URL and title; the WebView is released when a tab is unloaded |
+| Blocking | built-in domain list (hosts format), cosmetic CSS, and a user-defined `blocklist.txt` |
+| Storage | `state.json` in the data directory, with browsing history kept in memory |
 
-**Почему системный движок, а не «свой» на Rust?** Полноценный браузерный движок на чистом Rust (Servo) сегодня — это nightly-only сборка на месяцы и сотни мегабайт, и мультимедиа там неполноценны. Системный движок даёт кодеки HTML5-видео/аудио (включая H.264 на Windows) и минимальный размер бинарника. Весь код interface/логики — 100% Rust; ничего на Electron/JS-рантайме у нас нет и не будет.
+System engines provide native rendering and multimedia without shipping a separate browser engine or Electron. Codec support depends on the installed system engine.
 
-## Установка и запуск
+<a name="установка-и-запуск"></a>
+## Installation and launch
 
-Целевые платформы — Windows 10/11 и Linux (X11 или XWayland). Сборка для macOS доступна отдельно.
+The target platforms are Windows 10/11 and Linux (X11 or XWayland). Release CI builds Windows x64 and Linux x86_64. The macOS build runs separately and is not a mandatory part of the release. x86 and Linux ARM64 require separate verification.
 
-### Сборка из исходников
+<a name="сборка-из-исходников"></a>
+### Building from source
 
-Нужен Rust (stable, ≥ 1.92). На Linux — `libgtk-3-dev libwebkit2gtk-4.1-dev`.
+Rust (stable, ≥ 1.92) is required. On Debian/Ubuntu-compatible systems:
 
 ```bash
+sudo apt install build-essential libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev
 cd low-browser-rs
-cargo build --release
-./target/release/low-browser            # Linux
-./target/release/low-browser.exe        # Windows
+cargo build --release --locked
+./target/release/low-browser
 ```
 
-### Портативный режим (по возможности)
+On Windows (PowerShell):
 
-- `low-browser --portable` — данные в `data/` рядом с `.exe`;
-- либо положите файл `portable.txt` рядом с исполняемым файлом (в артефактах CI он уже есть);
-- либо укажите каталог через `LOW_BROWSER_DATA=/path`.
+```powershell
+cd low-browser-rs
+cargo build --release --locked
+.\target\release\low-browser.exe
+```
 
-Windows EXE запускается с графической подсистемой, без дополнительного окна CMD. Для служебных аргументов в PowerShell используйте синхронный конвейер: \`& .\\low-browser.exe --version | Out-String\` (так же для \`--help\` и \`--print-energy-preview\`). При перенаправлении применяйте \`Start-Process -FilePath .\low-browser.exe -ArgumentList --version -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt\` и проверяйте \`ExitCode\`. Голый запуск GUI-приложения из PowerShell может быть асинхронным; сам EXE не создаёт новую консоль. Описание атрибута [Rust](https://doc.rust-lang.org/reference/runtime.html#the-windows_subsystem-attribute) и [перенаправления PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/start-process).
+On Windows, [Microsoft Evergreen WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) is required.
 
-На Windows бинарник полагается на WebView2 Runtime (встроен в Windows 11 и обновлённый Windows 10 через Edge). Если его нет — установка Microsoft Evergreen WebView2 Runtime (бесплатно, один раз).
+<a name="портативный-режим-по-возможности"></a>
+### Portable mode (where available)
 
-### Куда кладутся данные
+- `low-browser --portable` stores data in `data/` next to the executable.
+- Alternatively, place `portable.txt` next to the executable (it is included in the portable Windows ZIP).
+- Alternatively, set the directory through the `LOW_BROWSER_DATA` environment variable, which takes precedence.
 
-| Платформа | Каталог |
+The Windows EXE runs with the GUI subsystem and does not open an extra CMD window. For CLI-only arguments in PowerShell, use a synchronous pipeline:
+
+```powershell
+& .\low-browser.exe --version | Out-String
+& .\low-browser.exe --help | Out-String
+& .\low-browser.exe --print-energy-preview | Out-String
+```
+
+To redirect output and check the exit code:
+
+```powershell
+$process = Start-Process -FilePath .\low-browser.exe -ArgumentList --version -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+$process.ExitCode
+```
+
+A bare GUI application invocation from PowerShell may be asynchronous; the EXE itself does not create a new console. See [Rust](https://doc.rust-lang.org/reference/runtime.html#the-windows_subsystem-attribute) and [PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/start-process).
+
+<a name="куда-кладутся-данные"></a>
+### Data locations
+
+| Platform | Default directory |
 | --- | --- |
-| Windows (основная) | `%APPDATA%\low-browser` |
+| Windows | `%APPDATA%\low-browser` |
 | macOS | `~/Library/Application Support/low-browser` |
-| Linux | `~/.local/share/low-browser` |
-| переносной | `data/` рядом с исполняемым файлом |
-| переопределение | переменная `LOW_BROWSER_DATA` |
+| Linux | `~/.local/share/low-browser` (or the XDG data directory) |
+| Portable | `data/` next to the executable |
+| Override | `LOW_BROWSER_DATA` |
 
-## Что уже умеет
+In the 0.0.6 candidate, the default profile keeps its previous directory; named profiles use `profiles/p-<id>/`, and temporary profiles use unique directories under `temporary/`. A persistent profile stores its settings and bookmarks in `state.json`. Site data is kept separately by the WebView. LOW passwords are kept in the OS credential store, not in `state.json`.
 
-- вкладки с независимой историей назад/вперёд;
-- адресная строка: URL, домен, поиск, `/команда`;
-- внутренние страницы `low://home`, `low://about`, `low://help`, `low://keys`, `low://settings`, `low://bookmarks`, `low://history` — на чистом HTML без JS-фреймворков;
-- закладки и настройки в `state.json`; история только в памяти;
-- автоматическое скрытие рекламных блоков и отклонение навигации на рекламные домены (со счётчиком в настройках);
-- HTML5-видео и аудио в полную силу системного движка; **YouTube на Windows играет из коробки** (WebView2 включает H.264/AAC/VP9), автовоспроизведение включено; на Linux зависит от системных кодеков WebKitGTK/GStreamer, на macOS работает через WKWebView;
-- сочетания: Alt+T/W/D/B, Alt+←/→, Alt+Home; `/` — фокус на адрес, `?` — справка;
-- портативный режим, маленький размер (release-профиль: LTO, `opt-level=s`, stripped symbols), измеритель запускается в автоматических режимах или при открытой панели.
+<a name="что-уже-умеет"></a>
+## Current features
 
-## Блокировка — честно
+- Tabs with independent back/forward history.
+- Address bar: URLs, domains, search queries and `/commands`.
+- Internal pages `low://home`, `low://about`, `low://help`, `low://keys`, `low://settings`, `low://bookmarks`, `low://history`.
+- Settings and bookmarks in `state.json`; browsing history in memory only.
+- Cosmetic hiding of common ad containers and blocking navigation to domains in the blocklist.
+- HTML5 video and audio through the system engine; compatibility with individual sites and codecs is not guaranteed.
+- Shortcuts: Alt+T/W/D/B, Alt+←/→, Alt+Home; `/` focuses the address bar and `?` opens help.
+- Portable mode and a compact release build (LTO, `opt-level=s`, stripped symbols).
 
-Три слоя, без магии:
+<a name="кандидат-006"></a>
+## 0.0.6 candidate
 
-1. **Домены** из встроенного списка (`assets/blocklist.txt`, ~54 домена) и пользовательского `blocklist.txt` в каталоге данных отклоняются на навигации (включая попытки попасть на трекинг со страницы).
-2. **Косметический CSS** (`assets/cosmetic.css`) скрывает типичные рекламные контейнеры; применяется до загрузки страницы, работает и на динамически добавленные блоки.
-3. **Счётчик** — сколько навигаций отклонено, честно видно в `low://settings` и на стартовой.
+- **Appearance:** editor for six colours with live preview, contrast checks, JSON import/export and reset. Local PNG, JPG, WebP, GIF and BMP to ASCII conversion with 16 brightness levels, detail, contrast and inversion controls, and TXT export. The image is not sent over the network.
+- **Profiles:** create a named profile or open a temporary window in Settings. `--profile work` and `--temporary-profile` are also available. Names support 1–32 lowercase Latin letters, digits, hyphens and underscores; the first character must be a letter or digit. Profiles can be open simultaneously in separate windows with independent site data and settings. Temporary window data is cleaned up on closing; after a crash, cleanup is retried at the next launch. This is not a guarantee of trace-free use.
+- **Passwords:** manually add, briefly reveal and delete passwords in the current persistent profile. Windows uses Credential Manager; Linux uses Secret Service (a running service is required). Temporary profiles cannot access the vault. If the OS store is unavailable, passwords are not written to a plaintext file. Up to 128 records per profile; no shared cloud account, separate master password or autofill.
+- **Bookmark import:** in Settings, choose a local Chrome/Firefox HTML export (Netscape bookmark format, up to 2 MiB and 2,000 links at a time), review the preview, and confirm or cancel. Valid HTTP(S) addresses without embedded credentials are added; existing records are not replaced, and duplicates are skipped.
+- **Password CSV import:** export a CSV manually, select it in the password vault (up to 256 KiB and 512 rows), and confirm the record-count preview. Secrets are not displayed in the preview and duplicates are not overwritten. The source CSV contains plaintext passwords: delete it yourself after a successful import. LOW does not read other browsers' live profiles.
 
-Блокировка **подзапросов** (картинки/скрипты рекламной сети без перехода) зависит от движка: на Windows подзапросы можно резать через WebView2 API — это следующий шаг; WebKitGTK позволяет свои фильтры; WKWebView на macOS отдаёт только Document/UserContent-фильтры. Мы не выдаём скрытие за блокировку и не утверждаем, чего нет.
+- **CSS extension compatibility (limited):** select a local unpacked `manifest.json` (v2/v3) and its CSS files in Settings, review the exact HTTP(S) origins and confirm. One package per profile; up to 64 KiB of CSS in the supported literal subset. Only top-level documents on the listed origins are styled; unsupported selectors, values, network-loading CSS, JavaScript, extension permissions and APIs, background workers, panels and CRX/XPI packages are not supported. The files are not uploaded.
+- **Flowseal release information:** Settings can request metadata for the official immutable stable release of [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) after explicit one-time consent. LOW can compare a user-selected ZIP (up to 4 MiB) locally with the SHA-256 from GitHub metadata. A match is not an independent signature, attestation or guarantee of safe execution. LOW does not download, install, start, update or elevate the external Windows component, choose strategies or servers, or alter OS networking.
 
-Как дополнить список: скопируйте `assets/blocklist.txt` в каталог данных как `blocklist.txt` и допишите свои домены в формате hosts (`0.0.0.0 ads.example.com`). Перезапуск не требуется при следующей загрузке страницы; при старте браузер проверит файл.
+The CSS and Flowseal paths passed native synthetic-fixture tests on Windows and Linux. A live Flowseal metadata lookup through the configured cloud SOCKS5h proxy timed out; live access on the user’s network has not been verified.
 
-## Данные и сеть
+Local exports are imported only after confirmation; Google/Mozilla OAuth/cloud sync, history or cookie import, arbitrary extension JavaScript and universal Chrome/Firefox API compatibility are not supported.
 
-Настройки, бюджеты и закладки хранятся локально. Замеры нагрузки остаются в процессе браузера. При запуске Windows x64 проверяет GitHub Releases. Для загрузки обновления требуется нажатие кнопки.
+<a name="блокировка--честно"></a>
+## Blocking, without exaggeration
 
-## Известные ограничения (честно)
+Three separate mechanisms:
 
-- **Linux/Wayland:** дочерние webview работают через XWayland; на чистом Wayland вкладки могут требовать перезапуска. Проверено на X11.
-- **Сочетания Alt+…** работают в оболочке и на страницах (webview получают init-скрипт); сочетания с Ctrl/Cmd отдаются системе.
-- **Windows:** у дочерних webview есть известная особенность WebView2 — после показа скрытой вкладки
-  иногда нужен повторный показ/свёртка, чтобы кадр обновился; мы дёргаем границы и просим страницу
-  перерисоваться, но полностью гарантировать поведение всех сайтов не можем.
-- **macOS:** блокировка подзапросов рекламных сетей не гарантирована (см. выше); навигация и косметика работают. YouTube работает (нативные кодеки WKWebView).
-- **Подпись кода** отсутствует: Windows SmartScreen может ругаться при первом запуске неподписанного `.exe` — соберите из исходников или доверьтесь артефактам CI.
-- **32-битные ОС:** x86-сборка требует отдельной проверки; release CI собирает x86_64.
+1. Domains from the built-in list (`assets/blocklist.txt`) and the user's file are blocked during navigation.
+2. Cosmetic CSS (`assets/cosmetic.css`) hides common ad containers, but does not block network requests by itself.
+3. Blocklist diagnostics are available in `low://settings`. In the 0.0.6 candidate, the technical rule count has been removed from the home page; the blocklist remains enabled.
 
-## Сборка для слабых машин и CI
+Blocking subresource requests (images, scripts, etc.) depends on engine capabilities and is not guaranteed. To extend the list, create or edit `blocklist.txt` in the current profile directory in hosts format (`0.0.0.0 ads.example.com`) and restart that window: the list is read at startup.
 
-При публикации тега `v*` GitHub Actions запускает тесты и собирает Windows x64 и Linux x86_64. Тесты и сборка для macOS запускаются отдельно через Run workflow. Артефакты CI доступны 14 дней.
+<a name="данные-и-сеть"></a>
+## Data and network
 
-## Структура
+Settings, targets and bookmarks are stored locally. Resource measurements stay inside the browser process. Sites make their normal network requests. The Windows x64 update check contacts GitHub Releases from the default profile only in 0.0.6; named and temporary windows do not query releases. Installing an update requires clicking a button and write access to the program directory.
+
+<a name="известные-ограничения-честно"></a>
+## Known limitations
+
+- **Linux/Wayland:** X11 or XWayland is recommended.
+- **Keyboard:** Alt+… shortcuts are intended for LOW commands. Ctrl/Cmd shortcuts are handled by the system or site.
+- **Windows:** after showing a hidden tab, WebView2 can sometimes need an additional frame update; behaviour on every site is not guaranteed.
+- **macOS:** a separate experimental build; not part of mandatory Windows/Linux release validation.
+- **Code signing:** releases are unsigned. Windows SmartScreen may show a warning. Use the official release, compare the published checksums, or build from source.
+
+<a name="сборка-для-слабых-машин-и-ci"></a>
+## Low-resource builds and CI
+
+When a `v*` tag is published, GitHub Actions runs tests and builds Windows x64 and Linux x86_64. PR checks do not publish a release. macOS tests and builds can be started separately through Run workflow. CI artifacts are available for 14 days.
+
+<a name="структура"></a>
+## Structure
 
 ```text
 low-browser-rs/
-  Cargo.toml              редиректные зависимости: wry, winit/tao, serde, dirs, url, http
-  src/main.rs             вход, аргументы, id сеанса
-  src/engine.rs           вкладки, оболочка, навигация, /команды — без привязки к ОС
-  src/backend_winit.rs    Windows/macOS: окно winit + дочерние webview
-  src/backend_linux.rs    Linux: tao + gtk::Fixed + webview (X11)
-  src/resolve.rs          адрес/поиск/команды — чисто и с тестами
-  src/privacy.rs          hosts-блоклист + косметический init-скрипт — с тестами
-  src/store.rs            настройки и закладки (state.json), история в памяти — с тестами
-  src/pages.rs            внутренние low:// страницы
+  Cargo.toml              dependencies
+  src/main.rs             entry point, arguments, session ID
+  src/engine.rs           tabs, shell, navigation, commands
+  src/backend_winit.rs    Windows/macOS: winit window and child WebViews
+  src/backend_linux.rs    Linux: tao + GTK
+  src/resolve.rs          addresses, search, commands
+  src/privacy.rs          blocklist
+  src/store.rs            settings and bookmarks, history in memory
+  src/profiles.rs         local and temporary profiles (0.0.6)
+  src/vault.rs            local vault interface (0.0.6)
+  src/pages.rs            internal low:// pages
   src/model.rs            AppEvent
-  assets/chrome.html      оболочка: вкладки + low:~$ + адрес
-  assets/internal.css     спокойный терминальный стиль внутренних страниц
-  assets/blocklist.txt    встроенный список рекламы и трекинга
-  assets/cosmetic.css     косметическая фильтрация
+  assets/chrome.html      shell
+  assets/internal.css     internal page styles
+  assets/blocklist.txt    domain list
+  assets/cosmetic.css     cosmetic filtering
 ```
 
-## Вопросы честности
+<a name="вопросы-честности"></a>
+## Transparency
 
-На Windows необходим WebView2 Runtime. На Linux используйте X11 или XWayland. Сборки не подписаны.
+WebView2 Runtime is required on Windows. X11 or XWayland is recommended on Linux. Builds are unsigned.
+
 ## LOW Adaptive Energy Power
 
-В обычном окне нажмите ⚡ рядом со звездой. Кнопка «Защитить» сохраняет вкладку в памяти до снятия защиты или закрытия вкладки. Защита действует в текущем сеансе. Для фоновой веб-страницы нажмите «Выгрузить…» и подтвердите действие. Вкладка с символом ☾ снова загружается при выборе. Её также можно вернуть через «Восстановить» в панели.
+In the normal window, click ⚡ next to the bookmark star. The Protect button (Защитить) keeps a tab in memory until protection is removed or the tab closes. Protection applies to the current session. For a background page, click Unload… (Выгрузить…) and confirm. A tab with the ☾ symbol reloads when selected. The Restore control (Восстановить) in the panel can also bring it back.
 
-Сохраняются позиция и адрес. При возврате выполняется новая загрузка в том же контексте. Введённые данные, положение прокрутки и история переходов могут потеряться. Проверка не видит всех звонков, редакторов и вложенных фреймов. Если сомневаетесь, оставьте вкладку защищённой.
+The tab's position and address are retained. Returning to it performs a new load in the same context. Filled-in data, scroll position and navigation history may be lost. Activity detection cannot see every call, editor or nested frame. If unsure, leave the tab protected.
 
-В Windows задайте **CPU 1–100%** и **RAM 256–65536 МиБ** и нажмите **Применить**. При первом запуске выбраны Normal, 25% и 1024 МиБ. Цели относятся к дереву процессов текущего экземпляра. Замер раз в секунду. CPU считается от всех логических процессоров. Private Bytes — частная выделенная память. Совместные процессы за пределами дерева могут не учитываться. Прочерк означает отсутствие сравнимых замеров.
+On Windows, set **CPU 1–100%** and **RAM 256–65536 MiB** and click Apply (Применить). At first launch the defaults are Normal, 25% and 1024 MiB. The targets apply to the current instance's process tree. Readings are taken once per second; CPU percentage is relative to all logical processors. Private Bytes measures private allocated memory. Shared processes outside the tree may not be counted. A dash means no comparable reading is available.
 
-- **Normal**. Только ручная выгрузка. При закрытой панели измеритель выключен.
-- **Adaptive**. После двух последовательных превышений одной и той же цели выбирает одну подходящую страницу в фоне от 8 секунд. При перегрузке только CPU доступна приостановка. Полная автоматическая выгрузка возможна только после двух превышений бюджета RAM подряд и с разрешения пользователя.
-- **Full Potato**. Пытается приостанавливать проверенные вкладки после 3 секунд в фоне даже при расходе ниже цели. Это может задерживать уведомления и фоновую синхронизацию. При превышении бюджета RAM возможна выгрузка. При перегрузке только CPU выгрузка допустима для уже приостановленной страницы после трёх последовательных замеров выше порога после паузы. В обоих случаях требуется разрешение пользователя.
+- **Normal:** manual unloading only. The monitor is off when the panel is closed.
+- **Adaptive:** after two consecutive readings exceed the same target, selects one eligible page that has been in the background for at least 8 seconds. Under CPU-only pressure, suspension is available. Automatic full unloading is possible only after two consecutive RAM-target exceedances and user permission.
+- **Full Potato:** attempts to suspend checked tabs after 3 seconds in the background, even below target usage. Notifications and background synchronisation may be delayed. Unloading is possible if the RAM target is exceeded. Under CPU-only pressure, unloading is allowed for an already suspended page after three consecutive readings above the threshold following suspension. User permission is required in both cases.
 
-После выгрузки по CPU Full Potato сравнивает среднюю нагрузку за три следующих доступных замера с последним значением до выгрузки. Если снижение не превышает 0,5 процентного пункта, следующие выгрузки по CPU блокируются до возврата в бюджет или перезапуска мониторинга. Это ограничивает ненужные перезагрузки, когда процессор занят активной страницей. Пропущенные или неполные данные сбрасывают серию превышений CPU.
+After unloading due to CPU pressure, Full Potato compares the mean load over the next three available readings with the last reading before unloading. If the reduction is no more than 0.5 percentage points, further CPU-driven unloads are blocked until usage returns within target or the monitor restarts. This limits needless reloads when the active page is consuming CPU. Missing or partial data reset the CPU-over-target sequence.
 
-Приостановка сохраняет WebView, восстановление происходит при выборе. Полная автовыгрузка выключена по умолчанию. Если её разрешить, при превышении бюджета автоматика может освободить WebView подходящей страницы. После дополнительных переходов внутри вкладки автоматика ограничивается паузой. При открытой панели новые автоматические действия приостановлены. Если все вкладки защищены, расход может остаться выше цели. Возврат в Normal снимает паузу, ранее выгруженные страницы загружаются при выборе.
+Suspension retains the WebView; selecting it restores the page. Automatic full unloading is disabled by default. If enabled, the automation may release an eligible page's WebView on exceeding the target. After additional in-tab navigations, automation is limited to suspension. New automatic actions are paused while the panel is open. If all tabs are protected, resource usage may remain above target. Returning to Normal removes suspension; previously unloaded pages reload when selected.
 
-Сборка из каталога low-browser-rs через `cargo build --release --locked`. Запуск на Windows через `./target/release/low-browser.exe --portable`. Для изолированной проверки скопируйте EXE в отдельный каталог с portable.txt без переменной LOW_BROWSER_DATA. Оливковая тема включена по умолчанию. Страница low://energy с этим флагом остаётся учебным макетом.
+CPU and RAM targets are soft, not hard OS limits.
 
-На Windows параметр `--native-frame` возвращает системную рамку. Ширину боковой панели меняйте за внутреннюю границу, двойной щелчок сбрасывает ширину. Для горизонтальных вкладок откройте /settings.
+The Linux candidate implements live CPU and resident-memory (RSS) readings for the browser process tree. CPU is measurement only. Under sustained RSS pressure, Adaptive and Full Potato may discard an eligible inactive page only after explicit automatic-discard permission and per-document opt-in. Navigation resets document permission. Active, protected, unknown or potentially interactive pages are excluded conservatively. No hard CPU/RAM caps, native background suspension, universal JavaScript disabling or guaranteed memory reduction are provided on Linux. Native Linux tests confirmed process-tree measurements and controlled discard of an eligible background page. The Linux path does not provide Windows mode parity.
 
-Windows x64 при запуске проверяет последний стабильный релиз Ladan444/low-browser на GitHub. Установка только по кнопке, требуется доступ на запись в каталог программы. Проверяется SHA-256 архива по метаданным GitHub. Перезапустите браузер вручную. Для перехода с 0.0.1 нужна ручная установка.
+For an isolated Windows test, copy the EXE into a separate directory with `portable.txt` and without the `LOW_BROWSER_DATA` environment variable. The `--native-frame` option restores the native window frame. Drag the inner edge of the side bar to change its width; double-click to reset the width. For horizontal tabs, open `/settings`.
+
+On Windows x64, the default profile checks the latest stable Ladan444/low-browser GitHub release on startup. Installation only starts when the button is clicked; the archive's SHA-256 is checked against GitHub metadata. This is not an independent digital signature. Close the other windows and back up your data before updating, and restart the browser manually after installation. Upgrading from 0.0.1 requires manual installation.
