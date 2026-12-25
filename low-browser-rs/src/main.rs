@@ -18,6 +18,8 @@ mod home_media;
 mod ipc_policy;
 #[cfg(target_os = "linux")]
 mod linux_meter;
+#[cfg(target_os = "linux")]
+mod linux_runtime;
 #[cfg(windows)]
 mod meter;
 mod model;
@@ -195,6 +197,11 @@ fn main() {
                 print_help();
                 return;
             }
+            #[cfg(target_os = "linux")]
+            "--linux-runtime-capability" => {
+                println!("{}", linux_runtime::report());
+                return;
+            }
             "--version" | "-V" => {
                 prepare_cli_output();
                 println!("low-browser {VERSION}");
@@ -204,6 +211,10 @@ fn main() {
                 argument_error(&format!("неизвестный параметр {other}"));
             }
         }
+    }
+    #[cfg(target_os = "linux")]
+    if !linux_runtime::can_start() {
+        startup_error("Несовместимый WebKitGTK. Используйте совместимую сборку LOW; системный движок не изменён.");
     }
     if portable {
         // Переносимый режим: данные рядом с исполняемым файлом.
