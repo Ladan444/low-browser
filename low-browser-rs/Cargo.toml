@@ -8,6 +8,10 @@ rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 keywords = ["browser", "terminal", "minimal"]
 
+[features]
+# Separate, explicit research build. No autofill UI or credential dispatch.
+linux-modern-staging = ["webkit2gtk/v2_40"]
+
 [dependencies]
 wry = "0.58"
 serde = { version = "1", features = ["derive"] }

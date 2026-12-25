@@ -252,6 +252,76 @@ jobs:
           path: out/
           retention-days: 14
 
+  linux-runtime-compat:
+    name: Linux runtime selector (draft only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: low-browser-rs
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies (disposable runner only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: low-browser-rs
+      - name: Test compatibility selector and installer with ABI fixtures
+        run: ./tools/linux-runtime/test-selector.sh
+      - name: Build separate legacy and modern-staging executables
+        run: |
+          set -euo pipefail
+          cargo test --locked linux_runtime::tests
+          cargo test --locked --features linux-modern-staging linux_runtime::tests
+          cargo build --release --locked
+          mkdir -p target/linux-compat-staging
+          cp target/release/low-browser target/linux-compat-staging/low-browser-legacy
+          cargo build --release --locked --features linux-modern-staging
+          ./tools/linux-runtime/package-candidate.sh target/linux-compat-staging/low-browser-legacy target/release/low-browser target/linux-compat-staging/archive
+      - name: Actual native runtime and installed launcher acceptance
+        run: |
+          set -euo pipefail
+          archive="$PWD/target/linux-compat-staging/archive"
+          test "$("$archive/low-runtime-probe")" = modern-staging
+          test "$("$archive/low-browser" --linux-select-variant)" = modern-staging
+          test "$("$archive/low-browser" --linux-runtime-capability)" = 'modern-staging; autofill-disabled'
+          test "$("$archive/low-browser-legacy" --linux-runtime-capability)" = 'legacy-build; autofill-disabled'
+          test "$("$archive/low-browser" --version)" = 'low-browser 0.0.7'
+          sandbox=$(mktemp -d)
+          trap 'rm -rf -- "$sandbox"' EXIT
+          export HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data"
+          mkdir -p "$HOME" "$XDG_DATA_HOME/low-browser"
+          printf 'synthetic original profile bytes\n' > "$XDG_DATA_HOME/low-browser/state.json"
+          before=$(sha256sum "$XDG_DATA_HOME/low-browser/state.json")
+          test "$("$archive/install.sh" --check)" = modern-staging
+          test ! -e "$XDG_DATA_HOME/low-browser-app"
+          first=$("$archive/install.sh")
+          second=$("$archive/install.sh")
+          test "$first" != "$second"
+          test -x "$first" && test -x "$second"
+          test ! -e "$(dirname "$first")/portable.txt"
+          test "$("$first" --version)" = 'low-browser 0.0.7'
+          test "$("$second" --linux-runtime-capability)" = 'modern-staging; autofill-disabled'
+          test "$(sha256sum "$XDG_DATA_HOME/low-browser/state.json")" = "$before"
+          printf '%s\n' 'Both native builds and installed entry points verified; no credential transport enabled.'
+      - name: Package PR-only runtime selector artifact
+        run: |
+          tar -czf target/linux-compat-staging/low-browser-linux-runtime-selector-staging.tar.gz -C target/linux-compat-staging/archive .
+          cd target/linux-compat-staging
+          sha256sum low-browser-linux-runtime-selector-staging.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: low-browser-linux-runtime-selector-staging-PR-only
+          path: |
+            low-browser-rs/target/linux-compat-staging/low-browser-linux-runtime-selector-staging.tar.gz
+            low-browser-rs/target/linux-compat-staging/SHA256SUMS.txt
+          retention-days: 7
+
   macos:
     name: Optional macOS tests and build
     if: github.event_name == 'workflow_dispatch'
