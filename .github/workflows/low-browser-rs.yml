@@ -204,32 +204,35 @@ jobs:
         working-directory: low-browser-rs
         shell: pwsh
         run: ./tools/package-windows.ps1
-      - name: Provision pinned Inno Setup compiler (research PR only)
-        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+      - name: Provision pinned Inno Setup compiler (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         working-directory: low-browser-rs
         timeout-minutes: 5
         shell: pwsh
         run: ./tools/installer/provision-inno-ci.ps1
-      - name: Build Windows Setup candidate (research PR only)
-        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+      - name: Build Windows Setup candidate (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         working-directory: low-browser-rs
         timeout-minutes: 5
         shell: pwsh
         run: ./tools/package-windows-setup.ps1 -Compiler $env:LOW_ISCC -Icon ./assets/low-browser.ico
-      - name: Native Windows Setup install/uninstall acceptance (research PR only)
-        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+      - name: Native Windows Setup install/uninstall acceptance (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         working-directory: low-browser-rs
         timeout-minutes: 8
         shell: pwsh
         run: |
           $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
           ./tools/installer/verify-windows-setup.ps1 -Setup ./target/setup-candidate/low-browser-setup-windows-x86_64.exe -Binary ./target/release/low-browser.exe -Version $version
-      - name: Upload Windows Setup candidate (research PR only)
-        if: runner.os == 'Windows' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+      - name: Upload Windows Setup candidate (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         uses: actions/upload-artifact@v4
         with:
           name: low-browser-windows-setup-candidate
-          path: low-browser-rs/target/setup-candidate/
+          path: |
+            low-browser-rs/target/setup-candidate/low-browser-setup-windows-x86_64.exe
+            low-browser-rs/target/setup-candidate/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 7
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
@@ -273,7 +276,7 @@ jobs:
 
   release:
     name: Публикация релиза
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -299,20 +302,35 @@ jobs:
         working-directory: artifacts
         shell: bash
         run: |
-          set -e
-          mkdir -p dist
-          for d in */; do
-            name="${d%/}"
-            echo "== $name"
-            if [ -f "$name/low-browser.exe" ]; then
-              (cd "$name" && zip -q -9 -r "../dist/low-browser-portable-windows-x86_64.zip" .)
-            elif [ -f "$name/low-browser" ]; then
-              (cd "$name" && chmod +x low-browser && tar -czf "../dist/low-browser-linux-x86_64.tar.gz" .)
-            fi
+          set -euo pipefail
+          win=low-browser-windows-x86_64
+          linux=low-browser-linux-x86_64
+          installer=low-browser-windows-setup-candidate
+          setup=low-browser-setup-windows-x86_64.exe
+          portable_zip=low-browser-portable-windows-x86_64.zip
+          linux_tgz=low-browser-linux-x86_64.tar.gz
+
+          # Use only this tag run's build artifacts. Compare the exact tested EXE
+          # to the one fixed-name, Windows-generated digest (LF or CRLF).
+          [[ -f "$installer/$setup" && ! -L "$installer/$setup" && -s "$installer/$setup" ]] || { echo 'Setup missing' >&2; exit 1; }
+          [[ -f "$installer/SHA256SUMS.txt" && ! -L "$installer/SHA256SUMS.txt" ]] || { echo 'Setup digest missing' >&2; exit 1; }
+          mapfile -t rows < "$installer/SHA256SUMS.txt"
+          [[ ${#rows[@]} -eq 1 ]] || { echo 'Expected one Setup digest' >&2; exit 1; }
+          digest=$(sha256sum -- "$installer/$setup")
+          [[ "${rows[0]%$'\r'}" == "${digest%% *}  $setup" ]] || { echo 'Setup digest or filename mismatch' >&2; exit 1; }
+
+          mkdir dist
+          for path in "$win/low-browser.exe" "$linux/low-browser" "$win/README-blocklist.txt" "$linux/README-blocklist.txt"; do
+            [[ -f "$path" && ! -L "$path" && -s "$path" ]] || { echo "Missing build output: $path" >&2; exit 1; }
           done
-          test -s dist/low-browser-portable-windows-x86_64.zip
-          test -s dist/low-browser-linux-x86_64.tar.gz
-          (cd dist && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
+          for path in "$win/portable.txt" "$linux/portable.txt"; do
+            [[ -f "$path" && ! -L "$path" ]] || { echo "Missing portable marker: $path" >&2; exit 1; }
+          done
+          (cd "$win" && zip -q -9 "../dist/$portable_zip" low-browser.exe README-blocklist.txt portable.txt)
+          (cd "$linux" && chmod +x low-browser && tar -czf "../dist/$linux_tgz" ./low-browser ./README-blocklist.txt ./portable.txt)
+          cp -- "$installer/$setup" "dist/$setup"
+          cmp -s -- "$installer/$setup" "dist/$setup"
+          (cd dist && sha256sum -- "$portable_zip" "$linux_tgz" "$setup" > SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt)
       - name: Создать релиз на GitHub
         working-directory: artifacts
         shell: bash
@@ -320,4 +338,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file "../releases/$TAG.md" dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file "../releases/$TAG.md" \
+            dist/low-browser-portable-windows-x86_64.zip dist/low-browser-linux-x86_64.tar.gz \
+            dist/low-browser-setup-windows-x86_64.exe dist/SHA256SUMS.txt
