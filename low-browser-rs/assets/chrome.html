@@ -9,7 +9,7 @@
 /*LOW_THEME*/
 
 *{box-sizing:border-box}
-:root{--base:var(--bg);--mint:var(--accent);--nav:52px;--strip:44px;--rail:56px;--wide:236px}
+:root{--base:var(--bg);--mint:var(--accent);--nav:52px;--strip:44px;--rail:56px;--wide:236px;--bookmarks:0px}
 body{margin:0;background:var(--base);color:var(--fg);font:13px var(--font);overflow:hidden;user-select:none}
 button,select,input{font:inherit;color:inherit;background:none;border:0;min-width:0}
 button,select{cursor:pointer;border-radius:0;color:var(--muted)}
@@ -20,6 +20,16 @@ button:hover,select:hover,.tab:hover{background:var(--raised);color:var(--fg)}
 .navbar,.tabs,.tab,.address{display:flex;align-items:center}
 .navbar{position:absolute;top:0;width:100%;height:var(--nav);padding:0 12px;gap:4px;border-bottom:1px solid var(--line)}
 [data-edge=top] .navbar{top:var(--strip)}
+#bookmarkBar{position:absolute;top:var(--nav);left:0;right:0;height:var(--bookmarks);display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid var(--line);background:var(--base);overflow:hidden}
+[data-edge=top] #bookmarkBar{top:calc(var(--nav) + var(--strip))}
+#bookmarkBar[hidden]{display:none}
+#bookmarkLinks{display:flex;align-items:center;gap:4px;flex:1;min-width:0;height:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+#bookmarkLinks::-webkit-scrollbar{display:none}
+#bookmarkLinks button,#allBookmarks{flex:none;padding:4px 8px;max-width:180px;height:26px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;border:1px solid transparent}
+#bookmarkLinks button:hover,#allBookmarks:hover{border-color:var(--line)}
+#allBookmarks{border-left:1px solid var(--line);color:var(--fg)}
+#bookmarkLinks .bookmark-empty{color:var(--muted);white-space:nowrap;font-size:12px}
+
 .nav-btn,.new-tab{width:34px;height:34px;flex:none;font:20px "Segoe UI Symbol",sans-serif}
 .address{flex:1;min-width:0;gap:10px;height:35px;padding:0 12px;margin:0 6px;border:1px solid var(--line);background:var(--panel);border-radius:0}
 .address:focus-within{border-color:var(--mint);box-shadow:none}
@@ -38,7 +48,7 @@ option{background:var(--panel);color:var(--fg)}
 .glyph{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:0;color:var(--mint);background:var(--raised);font:bold 13px Consolas,monospace}
 .close{width:20px;height:20px;flex:none;font-size:16px;padding:0}
 .close:hover{color:var(--danger);background:var(--raised)}
-.side .tabs{inset:var(--nav) auto 0 0;height:auto;width:var(--wide);padding:9px 7px;flex-direction:column;border-right:1px solid var(--line);align-items:stretch}
+.side .tabs{inset:calc(var(--nav) + var(--bookmarks)) auto 0 0;height:auto;width:var(--wide);padding:9px 7px;flex-direction:column;border-right:1px solid var(--line);align-items:stretch}
 [data-edge=right] .tabs{left:auto;right:0;border-left:1px solid var(--line);border-right:none}
 .side .tab{flex:0 0 40px;min-width:0;animation:appear .14s ease-out}
 .side .new-tab{width:100%;background:var(--panel)}
@@ -68,7 +78,7 @@ option{background:var(--panel);color:var(--fg)}
 .frameless #frame{display:block}
 #frame div{position:absolute;z-index:5}
 .maximized #frame{visibility:hidden}
-.side:not(.compact) #grip,.side.open #grip{display:flex;justify-content:center;align-items:center;position:absolute;top:var(--nav);bottom:0;width:8px;left:calc(var(--wide) - 8px);cursor:ew-resize;touch-action:none}
+.side:not(.compact) #grip,.side.open #grip{display:flex;justify-content:center;align-items:center;position:absolute;top:calc(var(--nav) + var(--bookmarks));bottom:0;width:8px;left:calc(var(--wide) - 8px);cursor:ew-resize;touch-action:none}
 [data-edge=right].side #grip{left:auto;right:calc(var(--wide) - 8px)}
 #grip:before{content:'';height:38px;width:3px;background:var(--line);border-radius:0}
 #grip:hover:before,.resizing #grip:before{height:100%;background:var(--mint)}
@@ -135,6 +145,17 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
 #vaultRows article div{display:flex;gap:8px;flex-wrap:wrap}
 #vaultReveal{overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--line);padding:10px;user-select:text}
 #vaultStatus{min-height:1em}
+#vaultGen{border:1px solid var(--line);padding:12px;margin:12px 0}
+#vaultGen h3{margin:0 0 8px}
+#vaultGen fieldset{border:1px solid var(--line);margin:8px 0;padding:8px;min-width:0}
+#vaultGenSets{display:flex;flex-wrap:wrap;gap:8px 16px}
+#vaultGenSets label{display:flex;align-items:center;margin:3px 0;gap:6px}
+#vaultGenSets input[type=checkbox]{accent-color:var(--accent)}
+#vaultGenActions{display:flex;flex-wrap:wrap;gap:8px}
+#vaultGenerated{display:block;overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--line);padding:10px;margin:8px 0;user-select:text}
+#vaultGenerated[hidden]{display:none}
+#vaultGenStatus{min-height:1em}
+#vaultGen button:disabled{opacity:.55}
 #vaultOpen[hidden],#vaultReveal[hidden]{display:none!important}
 
 #powerMeter[hidden],#budgets[hidden]{display:none}
@@ -183,6 +204,10 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
   <span class="profile-badge" id="profile-badge" title="Основной профиль" aria-label="Основной профиль">Основной</span>
   <button type="button" class="nav-btn" id="settings" title="Настройки" aria-label="Настройки"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M4 5h12M4 10h12M4 15h12"/><path d="M7 3v4m6 1v4m-5 1v4"/></svg></button>
 </form>
+<nav id="bookmarkBar" aria-label="Панель закладок" hidden>
+  <div id="bookmarkLinks"></div>
+  <button type="button" id="allBookmarks" title="Все закладки текущего профиля">Все закладки</button>
+</nav>
 
 <div id="caption">
   <button data-action="minimize" title="Свернуть" aria-label="Свернуть">&#xE921;</button>
@@ -228,6 +253,28 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     <label>Пароль <input name="password" type="password" required maxlength="1024" autocomplete="new-password"></label>
     <button type="submit">Сохранить</button>
   </form>
+  <section id="vaultGen" aria-labelledby="vaultGenTitle">
+    <h3 id="vaultGenTitle">Генератор паролей</h3>
+    <p>Пароль создаётся локально из системной случайности. Не сохраняется автоматически. Результат очищается через 30 секунд или при закрытии.</p>
+    <label>Длина (12–128) <input id="vaultGenLength" type="number" min="12" max="128" step="1" value="20"></label>
+    <fieldset><legend>Наборы символов</legend>
+      <div id="vaultGenSets">
+        <label><input id="vaultGenLower" type="checkbox" checked> a–z</label>
+        <label><input id="vaultGenUpper" type="checkbox" checked> A–Z</label>
+        <label><input id="vaultGenDigits" type="checkbox" checked> 0–9</label>
+        <label><input id="vaultGenSymbols" type="checkbox" checked> Символы</label>
+      </div>
+    </fieldset>
+    <output id="vaultGenerated" aria-label="Сгенерированный пароль" aria-live="off" hidden></output>
+    <div id="vaultGenActions">
+      <button id="vaultGenerate" type="button">Создать</button>
+      <button id="vaultGenCopy" type="button" disabled>Копировать</button>
+      <button id="vaultGenUse" type="button" disabled>В поле пароля</button>
+      <button id="vaultGenClear" type="button">Очистить</button>
+    </div>
+    <small>Копирование выполняется только по нажатию. Скопированный пароль остаётся в системном буфере обмена — очистите его самостоятельно.</small>
+    <p id="vaultGenStatus" role="status"></p>
+  </section>
   <section id="vaultImport">
     <h3>Импорт CSV Chrome / Firefox</h3>
     <p>Экспорт CSV содержит незашифрованные пароли. Не отправляйте его по сети и удалите исходный файл самостоятельно после успешного импорта. LOW не копирует файл; создаёт только записи в системном хранилище после подтверждения.</p>
@@ -258,15 +305,86 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
     window.ipc.postMessage(JSON.stringify(msg));
   }
 
+  const bookmarkBar=document.getElementById('bookmarkBar'), bookmarkLinks=document.getElementById('bookmarkLinks');
+  let bookmarkKey=null;
+  function renderBookmarkBar(state){
+    const data=state.bookmarkBar||{}, enabled=data.enabled===true;
+    bookmarkBar.hidden=!enabled;
+    body.style.setProperty('--bookmarks',enabled?data.height+'px':'0px');
+    const links=enabled&&Array.isArray(data.links)?data.links:[];
+    const key=JSON.stringify([enabled,links]);
+    if(bookmarkKey===key)return;
+    bookmarkKey=key;
+    bookmarkLinks.replaceChildren();
+    if(!enabled)return;
+    if(!links.length){const empty=document.createElement('span');empty.className='bookmark-empty';empty.textContent='Нет закладок · добавьте ★';bookmarkLinks.append(empty);return;}
+    for(const entry of links){
+      const button=document.createElement('button');button.type='button';button.textContent=entry.title;button.title=entry.url;
+      button.onclick=e=>{if(e.isTrusted)send({cmd:'open-bookmark-bar',value:entry.url});};
+      bookmarkLinks.append(button);
+    }
+  }
+  bookmarkLinks.addEventListener('wheel',e=>{if(e.deltaY){bookmarkLinks.scrollLeft+=e.deltaY;e.preventDefault();}},{passive:false});
+  document.getElementById('allBookmarks').onclick=e=>{if(e.isTrusted)send({cmd:'open',value:'low://bookmarks'});};
+
   const vault=document.getElementById('vault'), vaultForm=document.getElementById('vaultForm');
   const vaultRows=document.getElementById('vaultRows'), vaultStatus=document.getElementById('vaultStatus');
   const vaultReveal=document.getElementById('vaultReveal');
   let vaultTimer;
   function vaultSend(action, data={}) { send({cmd:'vault',action,...data}); }
+  const genLength=document.getElementById('vaultGenLength'), genOutput=document.getElementById('vaultGenerated');
+  const genStatus=document.getElementById('vaultGenStatus'), genCopy=document.getElementById('vaultGenCopy'), genUse=document.getElementById('vaultGenUse');
+  const genLower=document.getElementById('vaultGenLower'), genUpper=document.getElementById('vaultGenUpper');
+  const genDigits=document.getElementById('vaultGenDigits'), genSymbols=document.getElementById('vaultGenSymbols');
+  let genEpoch=0,genTimer,genPending=false,genFilled=false;
+  function clearGenerated() {
+    genEpoch++;genPending=false;clearTimeout(genTimer);
+    genOutput.textContent='';genOutput.hidden=true;
+    genCopy.disabled=true;genUse.disabled=true;genStatus.textContent='';
+    if(genFilled){vaultForm.elements.password.value='';genFilled=false;}
+  }
   function hideSecret() {
     clearTimeout(vaultTimer);vaultReveal.textContent='';vaultReveal.hidden=true;
     vaultForm.elements.password.value='';
+    clearGenerated();
   }
+  document.getElementById('vaultGenerate').onclick=e=>{
+    if(!e.isTrusted||!vault.open)return;
+    clearGenerated();
+    if(!genLength.reportValidity()||!Number.isInteger(genLength.valueAsNumber)||genLength.valueAsNumber<12||genLength.valueAsNumber>128){genStatus.textContent='Укажите длину от 12 до 128.';return;}
+    const options={length:genLength.valueAsNumber,lower:genLower.checked,upper:genUpper.checked,digits:genDigits.checked,symbols:genSymbols.checked};
+    if(!options.lower&&!options.upper&&!options.digits&&!options.symbols){genStatus.textContent='Выберите хотя бы один набор.';return;}
+    genPending=true;genStatus.textContent='Создание…';
+    vaultSend('generate',{request:genEpoch,options,confirmed:true});
+    genTimer=setTimeout(()=>{clearGenerated();genStatus.textContent='Результат очищен.';},30000);
+  };
+  window.lowVaultGenerated=data=>{
+    if(!vault.open||!genPending||!data||data.request!==genEpoch)return;
+    genPending=false;
+    if(data.error||typeof data.secret!=='string'||data.secret.length<12||data.secret.length>128){clearGenerated();genStatus.textContent=String(data.error||'Не удалось создать пароль.');return;}
+    genOutput.textContent=data.secret;genOutput.hidden=false;
+    genCopy.disabled=false;genUse.disabled=false;genStatus.textContent='Пароль создан. Сохранение не выполнялось.';
+  };
+  genCopy.onclick=async e=>{
+    if(!e.isTrusted||!vault.open||genOutput.hidden||!genOutput.textContent)return;
+    const request=genEpoch;
+    // Clipboard support depends on the privileged origin and system engine.
+    // No silent fallback or clipboard write outside an explicit trusted click.
+    try{
+      if(!navigator.clipboard||typeof navigator.clipboard.writeText!=='function')throw new Error('unavailable');
+      await navigator.clipboard.writeText(genOutput.textContent);
+      if(request===genEpoch)genStatus.textContent='Пароль скопирован. Очистите буфер обмена после использования.';
+    }catch(_){if(request===genEpoch)genStatus.textContent='Буфер обмена недоступен. Вы можете выделить пароль вручную.';}
+  };
+  genUse.onclick=e=>{
+    if(!e.isTrusted||!vault.open||genOutput.hidden||!genOutput.textContent)return;
+    vaultForm.elements.password.value=genOutput.textContent;genFilled=true;
+    genStatus.textContent='Пароль в поле. Для записи укажите сайт и нажмите «Сохранить».';
+  };
+  document.getElementById('vaultGenClear').onclick=e=>{if(e.isTrusted)clearGenerated();};
+  [genLength,genLower,genUpper,genDigits,genSymbols].forEach(input=>input.addEventListener('input',clearGenerated));
+  vaultForm.addEventListener('reset',clearGenerated);
+  window.addEventListener('pagehide',hideSecret);
   const csvFile=document.getElementById('vaultCsv'), csvPreview=document.getElementById('vaultCsvPreview');
   const csvStatus=document.getElementById('vaultCsvStatus'), csvConfirm=document.getElementById('vaultCsvConfirm');
   let csvGeneration=0,csvToken=null;
@@ -640,6 +758,7 @@ body button:hover:not([data-action=close]){background:var(--raised);color:var(--
       badge.title = 'Локальный профиль: ' + profile.label;
       badge.setAttribute('aria-label',badge.title);
       place(state);
+      renderBookmarkBar(state);
       renderTabs(state);
       renderPower(state);
       renderVault(state);

@@ -1,0 +1,21 @@
+<div class="choices">
+  <button type="button" id="profile-create-open" aria-haspopup="dialog" aria-controls="profile-create-dialog">Создать профиль</button>
+</div>
+<p id="profile-create-unavailable" class="muted" role="status" hidden></p>
+<dialog id="profile-create-dialog" class="profile-create-dialog" aria-labelledby="profile-create-title" aria-describedby="profile-create-description">
+  <header class="profile-create-header">
+    <h3 id="profile-create-title">Новый локальный профиль</h3>
+    <button type="button" id="profile-create-close" aria-label="Закрыть диалог создания профиля">Закрыть</button>
+  </header>
+  <p id="profile-create-description">Профиль хранится на этом устройстве. LOW запросит открытие отдельного окна с собственными настройками, закладками и сессиями. Регистрация в интернете и пароль не нужны.</p>
+  <form id="profile-create-form" method="dialog" autocomplete="off">
+    <label for="profile-create-name">Имя профиля</label>
+    <input id="profile-create-name" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="Например, work" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="profile-create-rules" autofocus>
+    <p id="profile-create-rules" class="muted">1–32 строчных латинских буквы, цифры, дефисы или подчёркивания. Первый символ — буква или цифра. Имя default зарезервировано для основного профиля.</p>
+    <div class="choices profile-create-actions">
+      <button type="submit" id="profile-create-submit">Создать и открыть</button>
+      <button type="button" id="profile-create-cancel">Отмена</button>
+    </div>
+    <p id="profile-create-status" role="status"></p>
+  </form>
+</dialog>

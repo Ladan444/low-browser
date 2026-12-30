@@ -77,6 +77,7 @@ pub fn normalize_internal(raw: &str) -> String {
         "settings",
         "bookmarks",
         "history",
+        "player",
     ];
     let path = raw
         .trim_start_matches("low://")

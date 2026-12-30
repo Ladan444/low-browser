@@ -1,0 +1,11 @@
+.page-player main{max-width:760px;margin:auto}
+.page-player .player-card{border:1px solid var(--line);padding:16px;margin:16px 0;background:var(--panel)}
+.page-player .player-card h2{margin-top:0}
+.page-player .player-card label{display:block;margin:10px 0 4px}
+.page-player .player-card input[type=file]{max-width:100%;font:inherit;color:var(--fg)}
+.page-player .player-name{overflow-wrap:anywhere;font-weight:bold}
+.page-player .player-line{display:flex;align-items:center;gap:12px;min-width:0}
+.page-player .player-line input{flex:1;min-width:0;accent-color:var(--accent)}
+.page-player .player-line output{font-variant-numeric:tabular-nums;white-space:nowrap}
+.page-player #playerSpectrum{min-height:8.8em;padding:12px;margin:12px 0;border:1px solid var(--line);font:clamp(12px,3vw,24px)/1.1 var(--font);overflow:hidden;background:var(--bg);color:var(--accent);white-space:pre;text-align:center;user-select:none}
+.page-player audio{display:none}

@@ -77,6 +77,40 @@ fn read_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error>
     Ok(serde_json::from_value::<Theme>(value).unwrap_or_default())
 }
 
+pub const MAX_HOME_NOTE_BYTES: usize = 2048;
+const MAX_HOME_NOTE_REVISION: u64 = 9_007_199_254_740_991;
+
+/// Local plain text, not credential storage. No Debug implementation.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HomeNote {
+    enabled: bool,
+    text: String,
+    revision: u64,
+}
+
+impl HomeNote {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn valid_text(text: &str) -> bool {
+        text.len() <= MAX_HOME_NOTE_BYTES
+            && text
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+    }
+    fn valid(&self) -> bool {
+        Self::valid_text(&self.text) && self.revision <= MAX_HOME_NOTE_REVISION
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
     /// duckduckgo | google | brave
@@ -87,16 +121,40 @@ pub struct Settings {
     pub block_ads: bool,
     #[serde(default)]
     pub layout: TabLayout,
+    #[serde(default, deserialize_with = "read_optional_bool")]
+    pub bookmark_bar: bool,
+    #[serde(default, deserialize_with = "read_optional_bool")]
+    pub home_clock: bool,
+    #[serde(default, deserialize_with = "read_home_note")]
+    pub home_note: HomeNote,
     #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
     #[serde(default, deserialize_with = "read_palette")]
     pub custom_palette: Option<Palette>,
     #[serde(default, deserialize_with = "read_ascii")]
     pub ascii_art: Option<AsciiArt>,
+    #[serde(default, deserialize_with = "read_home_backdrop")]
+    pub home_backdrop: Option<crate::home_media::HomeBackdrop>,
+    #[serde(default, deserialize_with = "read_home_animation")]
+    pub home_animation: Option<crate::home_media::HomeAnimation>,
     #[serde(default, deserialize_with = "read_css_extension")]
     pub css_extension: Option<crate::css_extension::CssExtension>,
     #[serde(default, deserialize_with = "read_budget")]
     pub power: crate::energy::Budget,
+}
+
+fn read_optional_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_bool()
+        .unwrap_or(false))
+}
+
+fn read_home_note<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HomeNote, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<HomeNote>(value)
+        .ok()
+        .filter(HomeNote::valid)
+        .unwrap_or_default())
 }
 
 fn read_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Palette>, D::Error> {
@@ -113,6 +171,21 @@ fn read_ascii<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AsciiArt>
         .filter(AsciiArt::valid))
 }
 
+fn read_home_backdrop<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::home_media::HomeBackdrop>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    // Native re-validation/re-encoding happens during deserialization.
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn read_home_animation<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::home_media::HomeAnimation>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 fn read_css_extension<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<crate::css_extension::CssExtension>, D::Error> {
@@ -125,6 +198,30 @@ fn read_css_extension<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Settings {
+    /// Protocol pages need the widget switch, never note text or its revision.
+    /// Keep the private text out of the protocol renderer's context entirely.
+    pub(crate) fn for_internal_render(&self) -> Self {
+        Self {
+            search: self.search.clone(),
+            homepage: self.homepage.clone(),
+            block_ads: self.block_ads,
+            layout: self.layout.clone(),
+            bookmark_bar: self.bookmark_bar,
+            home_clock: self.home_clock,
+            home_note: HomeNote {
+                enabled: self.home_note.enabled,
+                ..HomeNote::default()
+            },
+            theme: self.theme,
+            custom_palette: self.custom_palette.clone(),
+            ascii_art: self.ascii_art.clone(),
+            home_backdrop: self.home_backdrop.clone(),
+            home_animation: self.home_animation.clone(),
+            css_extension: self.css_extension.clone(),
+            power: self.power,
+        }
+    }
+
     pub fn effective_theme(&self) -> Theme {
         if self.theme == Theme::Custom && self.custom_palette.as_ref().is_none_or(|p| !p.valid()) {
             Theme::Dark
@@ -158,9 +255,14 @@ impl Default for Settings {
             homepage: "low://home".into(),
             block_ads: true,
             layout: TabLayout::default(),
+            bookmark_bar: false,
+            home_clock: false,
+            home_note: HomeNote::default(),
             theme: Theme::default(),
             custom_palette: None,
             ascii_art: None,
+            home_backdrop: None,
+            home_animation: None,
             css_extension: None,
             power: Default::default(),
         }
@@ -346,6 +448,72 @@ impl Store {
         }
     }
 
+    pub fn set_home_note_enabled(&mut self, enabled: bool) -> bool {
+        let old = self.disk.settings.home_note.enabled;
+        self.disk.settings.home_note.enabled = enabled;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_note.enabled = old;
+            false
+        }
+    }
+
+    /// Optimistic revision prevents stale drafts in other local Home tabs
+    /// from silently overwriting the user's latest note. Temporary Store has
+    /// no disk path: its existing snapshot operation stays memory-only.
+    pub fn save_home_note(&mut self, revision: u64, text: &str) -> Result<u64, &'static str> {
+        let note = &mut self.disk.settings.home_note;
+        if !note.enabled {
+            return Err("Виджет заметки выключен.");
+        }
+        if !HomeNote::valid_text(text) {
+            return Err(
+                "Заметка превышает 2048 байт или содержит недопустимые управляющие символы.",
+            );
+        }
+        if revision != note.revision {
+            return Err("Заметка изменилась в другой вкладке. Скопируйте черновик и откройте сохранённую заметку заново.");
+        }
+        let next = note
+            .revision
+            .checked_add(1)
+            .filter(|v| *v <= MAX_HOME_NOTE_REVISION)
+            .ok_or("Не удалось обновить версию заметки.")?;
+        let old = std::mem::replace(&mut note.text, text.to_owned());
+        note.revision = next;
+        if self.write_snapshot().is_ok() {
+            Ok(next)
+        } else {
+            self.disk.settings.home_note.text = old;
+            self.disk.settings.home_note.revision = revision;
+            Err("Не удалось сохранить локальную заметку.")
+        }
+    }
+
+    pub fn set_home_backdrop(&mut self, backdrop: Option<crate::home_media::HomeBackdrop>) -> bool {
+        let old = std::mem::replace(&mut self.disk.settings.home_backdrop, backdrop);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_backdrop = old;
+            false
+        }
+    }
+
+    pub fn set_home_animation(
+        &mut self,
+        animation: Option<crate::home_media::HomeAnimation>,
+    ) -> bool {
+        let old = std::mem::replace(&mut self.disk.settings.home_animation, animation);
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_animation = old;
+            false
+        }
+    }
+
     pub fn set_css_extension(
         &mut self,
         package: Option<crate::css_extension::CssExtension>,
@@ -394,6 +562,71 @@ impl Store {
 
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.disk.bookmarks
+    }
+
+    pub fn set_home_clock(&mut self, enabled: bool) -> bool {
+        let old = self.disk.settings.home_clock;
+        self.disk.settings.home_clock = enabled;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.home_clock = old;
+            false
+        }
+    }
+
+    pub fn set_bookmark_bar(&mut self, enabled: bool) -> bool {
+        let old = self.disk.settings.bookmark_bar;
+        self.disk.settings.bookmark_bar = enabled;
+        if self.write_snapshot().is_ok() {
+            true
+        } else {
+            self.disk.settings.bookmark_bar = old;
+            false
+        }
+    }
+
+    // Keep sync payload and the number of focusable buttons bounded. The
+    // separate Bookmarks page always remains available for the full list.
+    pub fn bookmark_bar_links(&self) -> Vec<Bookmark> {
+        if !self.disk.settings.bookmark_bar {
+            return Vec::new();
+        }
+        let mut known = std::collections::HashSet::new();
+        self.disk
+            .bookmarks
+            .iter()
+            .filter_map(|b| {
+                let url = if b.url.starts_with("low://")
+                    && crate::ipc_policy::page_source(&b.url, false)
+                        != crate::ipc_policy::Source::Untrusted
+                {
+                    b.url.trim_end_matches('/').to_owned()
+                } else if (b.url.starts_with("https://") || b.url.starts_with("http://"))
+                    && !b.url.contains('\\')
+                    && !b.url.chars().any(char::is_whitespace)
+                    && b.url.split_once("://").is_some_and(|(_, rest)| {
+                        !rest
+                            .split(['/', '?', '#'])
+                            .next()
+                            .unwrap_or("")
+                            .contains('@')
+                    })
+                {
+                    crate::bookmark_import::normalized_url(&b.url)?
+                } else {
+                    return None;
+                };
+                if !known.insert(url.clone()) {
+                    return None;
+                }
+                Some(Bookmark {
+                    title: crate::bookmark_import::clean_title(&b.title, &url),
+                    url,
+                })
+            })
+            .take(24)
+            .collect()
     }
 
     /// Revalidate and merge rather than toggling or replacing existing items.
@@ -642,6 +875,92 @@ mod tests {
     }
 
     #[test]
+    fn home_clock_defaults_off_and_persists_only_in_its_profile() {
+        use crate::profiles::{ProfileSession, Selection};
+        let root = tempfile::tempdir().unwrap();
+        let a = ProfileSession::open(root.path(), Selection::Named("clock-a".into())).unwrap();
+        let b = ProfileSession::open(root.path(), Selection::Named("clock-b".into())).unwrap();
+        let ap = a.path().join(FILE_NAME);
+        let bp = b.path().join(FILE_NAME);
+        let mut sa = Store::load_path(ap.clone()).unwrap();
+        let sb = Store::load_path(bp.clone()).unwrap();
+        assert!(!sa.settings().home_clock && !sb.settings().home_clock);
+        sa.toggle_bookmark("Original", "https://example.test/");
+        assert!(sa.set_home_clock(true));
+        drop(sa);
+        drop(sb);
+        let mut sa = Store::load_path(ap.clone()).unwrap();
+        assert!(sa.settings().home_clock);
+        assert!(sa.is_bookmarked("https://example.test/"));
+        assert!(!Store::load_path(bp).unwrap().settings().home_clock);
+        assert!(sa.set_home_clock(false));
+        drop(sa);
+        assert!(!Store::load_path(ap).unwrap().settings().home_clock);
+        let legacy = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true}"#,
+        )
+        .unwrap();
+        assert!(!legacy.home_clock);
+        let malformed = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true,"home_clock":"true"}"#,
+        )
+        .unwrap();
+        assert!(!malformed.home_clock);
+        a.close().unwrap();
+        b.close().unwrap();
+    }
+
+    #[test]
+    fn bookmark_bar_is_opt_in_profile_local_and_validates_legacy_links() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a.json");
+        let b = root.path().join("b.json");
+        let mut first = Store::load_path(a.clone()).unwrap();
+        let second = Store::load_path(b.clone()).unwrap();
+        for url in [
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "file:///tmp/test",
+            "https://user:pass@example.org/",
+            "https://@example.org/",
+            "https:example.org",
+            "low://evil",
+            "low://help?unsafe=1",
+            "https://example.org/",
+            "low://help",
+        ] {
+            first.toggle_bookmark("<unsafe>", url);
+        }
+        assert!(!first.settings().bookmark_bar);
+        assert!(first.bookmark_bar_links().is_empty());
+        assert!(first.set_bookmark_bar(true));
+        let links = first.bookmark_bar_links();
+        assert_eq!(
+            links.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(),
+            ["low://help", "https://example.org/"]
+        );
+        assert_eq!(links[0].title, "<unsafe>");
+        assert!(second.bookmark_bar_links().is_empty());
+        assert!(!Store::load_path(b).unwrap().settings().bookmark_bar);
+        let mut first = Store::load_path(a).unwrap();
+        assert!(first.settings().bookmark_bar);
+        assert!(first.bookmark_bar_links() == links);
+        assert!(first.set_bookmark_bar(false));
+        assert!(first.bookmark_bar_links().is_empty());
+        assert_eq!(first.bookmarks().len(), 10);
+        let legacy = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true}"#,
+        )
+        .unwrap();
+        assert!(!legacy.bookmark_bar);
+        let invalid = serde_json::from_str::<Settings>(
+            r#"{"search":"brave","homepage":"low://home","block_ads":true,"bookmark_bar":"true"}"#,
+        )
+        .unwrap();
+        assert!(!invalid.bookmark_bar);
+    }
+
+    #[test]
     fn theme_migrates_and_keeps_other_preferences() {
         let mut disk: OnDisk = serde_json::from_str(
             r#"{"settings":{"search":"brave","homepage":"low://home","block_ads":false},"bookmarks":[{"title":"Test","url":"https://example.org"}]}"#,
@@ -697,6 +1016,137 @@ mod tests {
         assert!(disk.settings.custom_palette.is_none());
         assert!(disk.settings.ascii_art.is_none());
         assert_eq!(disk.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn home_note_bound_plain_text_persists_per_profile_and_revision() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let path = a.path().join(FILE_NAME);
+        let mut first = Store::load_path(path.clone()).unwrap();
+        assert!(!first.settings().home_note.enabled());
+        assert!(first.settings().home_note.text().is_empty());
+        assert!(first.save_home_note(0, "synthetic note").is_err());
+        assert!(first.set_home_note_enabled(true));
+        let text = "\nSynthetic <script>alert('fixture')</script>\nПример";
+        assert_eq!(first.save_home_note(0, text).unwrap(), 1);
+        assert!(first.save_home_note(0, "stale fixture").is_err());
+        assert!(first
+            .save_home_note(1, &"a".repeat(MAX_HOME_NOTE_BYTES + 1))
+            .is_err());
+        assert!(first.save_home_note(1, "bad\0control").is_err());
+        assert!(first.save_home_note(1, &"я".repeat(1025)).is_err());
+        let public = first.settings().for_internal_render();
+        assert!(public.home_note.enabled());
+        assert!(public.home_note.text().is_empty());
+        assert_eq!(public.home_note.revision(), 0);
+        let mut reopened = Store::load_path(path.clone()).unwrap();
+        assert!(reopened.settings().home_note.text() == text);
+        assert_eq!(reopened.settings().home_note.revision(), 1);
+        let other = Store::load_path(b.path().join(FILE_NAME)).unwrap();
+        assert!(!other.settings().home_note.enabled());
+        assert!(other.settings().home_note.text().is_empty());
+        assert!(reopened.set_home_note_enabled(false));
+        assert!(reopened.save_home_note(1, "").is_err());
+        assert!(reopened.settings().home_note.text() == text);
+        assert!(reopened.set_home_note_enabled(true));
+        assert_eq!(reopened.save_home_note(1, "").unwrap(), 2);
+        let cleared = Store::load_path(path).unwrap();
+        assert!(cleared.settings().home_note.text().is_empty());
+        assert_eq!(cleared.settings().home_note.revision(), 2);
+
+        // Temporary Store uses path=None; nothing is written even when enabled.
+        let mut temporary = Store::in_memory();
+        assert!(temporary.set_home_note_enabled(true));
+        assert!(temporary.save_home_note(0, "temporary synthetic").is_ok());
+        assert!(temporary.path.is_none());
+        assert!(Store::in_memory().settings().home_note.text().is_empty());
+    }
+
+    #[test]
+    fn malformed_home_note_is_ignored_without_losing_other_preferences() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["search"] = "brave".into();
+        value["home_note"] = serde_json::json!({"enabled":true,"text":"a".repeat(MAX_HOME_NOTE_BYTES+1),"revision":0});
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.search, "brave");
+        assert!(!settings.home_note.enabled());
+        assert!(settings.home_note.text().is_empty());
+    }
+
+    #[test]
+    fn home_media_persists_per_profile_and_reset_preserves_ascii() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let mut first = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        let other_path = b.path().join(FILE_NAME);
+        let art = AsciiArt {
+            rows: vec![" .,:;irsXA25hM#@".into()],
+        };
+        assert!(first.set_ascii_art(Some(art.clone())));
+        first.toggle_bookmark("fixture", "https://example.test/");
+        assert!(first.set_home_backdrop(
+            Some(
+                crate::home_media::HomeBackdrop::from_image(
+                    &crate::home_media::synthetic_png_fixture()
+                )
+                .unwrap()
+            )
+        ));
+        assert!(first.set_home_animation(Some(
+            crate::home_media::HomeAnimation::from_gif(&crate::home_media::synthetic_gif_fixture())
+                .unwrap()
+        )));
+        let mut reopened = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        assert_eq!(reopened.settings().ascii_art, Some(art.clone()));
+        assert!(reopened
+            .settings()
+            .home_backdrop
+            .as_ref()
+            .unwrap()
+            .image_data()
+            .is_some());
+        assert_eq!(
+            reopened
+                .settings()
+                .home_animation
+                .as_ref()
+                .unwrap()
+                .frame_count(),
+            4
+        );
+        assert!(Store::load_path(other_path.clone())
+            .unwrap()
+            .settings()
+            .home_animation
+            .is_none());
+        assert!(Store::load_path(other_path)
+            .unwrap()
+            .settings()
+            .home_backdrop
+            .is_none());
+        let serialized = std::fs::read_to_string(a.path().join(FILE_NAME)).unwrap();
+        assert!(!serialized.contains(&crate::home_media::synthetic_gif_fixture()));
+        assert!(reopened.set_home_animation(None));
+        assert!(reopened.set_home_backdrop(None));
+        let saved = Store::load_path(a.path().join(FILE_NAME)).unwrap();
+        assert_eq!(saved.settings().ascii_art, Some(art));
+        assert!(saved.settings().home_animation.is_none());
+        assert!(saved.settings().home_backdrop.is_none());
+        assert_eq!(saved.bookmarks().len(), 1);
+    }
+
+    #[test]
+    fn malformed_home_media_is_ignored_without_losing_other_preferences() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["search"] = "brave".into();
+        value["home_backdrop"] =
+            serde_json::json!({"kind":"color","color":"red;url(https://fixture.invalid)"});
+        value["home_animation"] = serde_json::json!([{"image":{"width":320,"height":240,"png":"not-png"},"delay_ms":100}]);
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.search, "brave");
+        assert!(settings.home_backdrop.is_none());
+        assert!(settings.home_animation.is_none());
     }
 
     #[test]

@@ -21,10 +21,10 @@
 
 ### 0.0.7 — Personalization Update
 
-- Домашняя страница: опциональная панель закладок, фоны, изображения и GIF, виджеты, приветствие с ником и подписи разработчиков.
+- Домашняя страница: опциональная панель закладок, фоны, изображения и GIF, виджеты, приветствие с ником и подписи разработчиков. Ограниченный локальный цвет/PNG/JPEG и GIF-портал прошли чистые проверки и локальную отрисовку; нативная приёмка ожидается.
 - Локальный музыкальный плеер и ASCII-визуализатор; пауза анимации в Potato Mode.
 - Первый запуск: создание локального профиля, Windows Setup с сохранением portable-версии, новая ASCII-иконка браузера и установщика.
-- Скрытая пасхалка.
+- Скрытая пасхалка: тестовый механизм отдельно; не подключён к браузеру, оригинал не включён, требуется разрешение на распространение.
 - Проверки установки, обновления, сохранности профилей и расхода ресурсов.
 
 ### Следующие 10 версий
@@ -70,10 +70,10 @@ Published releases: [GitHub Releases](https://github.com/Ladan444/low-browser/re
 
 ### 0.0.7 — Personalization Update
 
-- Home page: optional bookmarks bar, custom backgrounds, images and GIFs, widgets, personalized time-of-day greetings and developer remarks.
+- Home page: optional bookmarks bar, custom backgrounds, images and GIFs, widgets, personalized time-of-day greetings and developer remarks. Bounded local color/PNG/JPEG backgrounds and GIF portal have passed pure/local renderer checks; native acceptance remains pending.
 - Local music player and ASCII music visualizer; pause animation in Potato Mode.
 - First run: local profile creation, Windows Setup while keeping portable builds, new ASCII browser and installer icon.
-- Hidden Easter egg.
+- Hidden Easter egg: standalone test-only mechanism; not wired into the browser, no original image included, distribution permission pending.
 - Validate installation, updating, profile preservation and resource usage.
 
 ### Next 10 versions

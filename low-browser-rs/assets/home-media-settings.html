@@ -1,0 +1,26 @@
+<section id="home-media-editor" aria-labelledby="home-media-title">
+  <h2 id="home-media-title">ФОН ДОМАШНЕЙ СТРАНИЦЫ</h2>
+  <p class="muted">Только low://home. Текст, поиск и графика остаются на непрозрачных панелях темы, чтобы сохранить контраст.</p>
+  __LOW_BACKDROP_PREVIEW__
+  <div class="choices home-media-color">
+    <label for="home-background-color">Цвет фона</label>
+    <input id="home-background-color" type="color" value="__LOW_CURRENT_COLOR__">
+    <button id="home-color-save" type="button">Сохранить цвет</button>
+  </div>
+  <label class="file-label">Изображение фона <input id="home-background-file" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
+  <p class="muted">PNG или JPG до 2 МиБ, до 1280 × 960. LOW проверяет и преобразует изображение в ограниченный PNG; исходный файл и его имя не сохраняются. Большое изображение может быть уменьшено.</p>
+  <div class="choices">
+    <button id="home-background-save" type="button" disabled>Сохранить изображение</button>
+    <button id="home-background-reset" type="button">Стандартный фон</button>
+  </div>
+  <p id="home-background-status" role="status"></p>
+  <h2>GIF ВМЕСТО ASCII-ПОРТАЛА</h2>
+  <p class="muted">Локальный GIF до 2 МиБ, до 320 × 240, не более 24 кадров; общий объём кадров также ограничен. Циклический просмотр до 10 кадров/с. В скрытой вкладке, при снижении движения или Full Potato остаётся первый кадр. ASCII сохраняется и возвращается после сброса GIF.</p>
+  __LOW_ANIMATION_PREVIEW__
+  <label class="file-label">Выбрать GIF <input id="home-animation-file" type="file" accept=".gif,image/gif"></label>
+  <div class="choices">
+    <button id="home-animation-save" type="button" disabled>Сохранить GIF</button>
+    <button id="home-animation-reset" type="button">Вернуть ASCII-портал</button>
+  </div>
+  <p id="home-animation-status" role="status"></p>
+</section>

@@ -29,7 +29,7 @@ pub fn page_source(url: &str, windows: bool) -> Source {
         "settings" => Source::Settings,
         "bookmarks" => Source::Bookmarks,
         "history" => Source::History,
-        "about" | "help" | "keys" | "404" | "energy" => Source::Internal,
+        "about" | "help" | "keys" | "404" | "energy" | "player" => Source::Internal,
         _ => Source::Untrusted,
     }
 }
@@ -57,6 +57,7 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "install-update"
                 | "chrome-ready"
                 | "toggle-bookmark"
+                | "open-bookmark-bar"
                 | "vault"
         ),
         Source::Shortcut => matches!(
@@ -69,7 +70,16 @@ pub fn allow(source: Source, cmd: &str) -> bool {
                 | "forward"
                 | "home"
         ),
-        Source::Home | Source::Internal => cmd == "open",
+        Source::Home => matches!(
+            cmd,
+            "open"
+                | "home-note-ready"
+                | "home-note-bound"
+                | "home-note-load"
+                | "home-note-save"
+                | "home-note-clear"
+        ),
+        Source::Internal => cmd == "open",
         Source::Bookmarks => matches!(cmd, "open" | "bookmark-remove"),
         Source::History => matches!(cmd, "open" | "clear-history"),
         Source::Settings => matches!(
@@ -77,10 +87,18 @@ pub fn allow(source: Source, cmd: &str) -> bool {
             "open"
                 | "tab-layout"
                 | "set-theme"
+                | "set-bookmark-bar"
+                | "set-home-clock"
+                | "set-home-note-enabled"
                 | "set-custom-theme"
                 | "reset-custom-theme"
                 | "set-ascii-art"
                 | "reset-ascii-art"
+                | "set-home-background-color"
+                | "set-home-background-image"
+                | "reset-home-background"
+                | "set-home-animation"
+                | "reset-home-animation"
                 | "open-profile"
                 | "create-profile"
                 | "open-temporary-profile"
@@ -158,6 +176,7 @@ pub fn internal_init_script(token: &str, windows: bool) -> String {
         "keys",
         "404",
         "energy",
+        "player",
     ]
     .iter()
     .flat_map(|p| [format!("{prefix}{p}"), format!("{prefix}{p}/")])
@@ -218,6 +237,63 @@ impl Shortcut {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn home_note_commands_are_exact_home_or_settings_only() {
+        for cmd in [
+            "home-note-ready",
+            "home-note-bound",
+            "home-note-load",
+            "home-note-save",
+            "home-note-clear",
+        ] {
+            assert!(super::allow(super::Source::Home, cmd));
+            for source in [
+                super::Source::Untrusted,
+                super::Source::Chrome,
+                super::Source::Settings,
+                super::Source::Shortcut,
+                super::Source::Bookmarks,
+                super::Source::History,
+                super::Source::Internal,
+            ] {
+                assert!(!super::allow(source, cmd));
+            }
+        }
+        assert!(super::allow(
+            super::Source::Settings,
+            "set-home-note-enabled"
+        ));
+        assert!(!super::allow(super::Source::Home, "set-home-note-enabled"));
+        assert!(!super::allow(
+            super::Source::Untrusted,
+            "set-home-note-enabled"
+        ));
+    }
+
+    #[test]
+    fn home_media_changes_are_settings_only() {
+        for cmd in [
+            "set-home-background-color",
+            "set-home-background-image",
+            "reset-home-background",
+            "set-home-animation",
+            "reset-home-animation",
+        ] {
+            assert!(super::allow(super::Source::Settings, cmd));
+            for source in [
+                super::Source::Untrusted,
+                super::Source::Chrome,
+                super::Source::Shortcut,
+                super::Source::Home,
+                super::Source::Bookmarks,
+                super::Source::History,
+                super::Source::Internal,
+            ] {
+                assert!(!super::allow(source, cmd));
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn exact_sources_only() {

@@ -28,7 +28,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file xvfb xauth gnome-keyring dbus-x11
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file xvfb xauth gnome-keyring dbus-x11 gstreamer1.0-plugins-good
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -43,7 +43,7 @@ jobs:
           node-version: '22'
       - name: Validate local personalization
         working-directory: low-browser-rs
-        run: node --test tools/appearance.test.cjs
+        run: node --test tools/appearance.test.cjs tools/home-personalization.test.cjs tools/player.test.cjs tools/home-clock.test.cjs tools/home-animation.test.cjs tools/settings-easter-trigger.test.cjs tools/home-note.test.cjs
       - name: Test workspace
         id: workspace
         working-directory: low-browser-rs
@@ -80,17 +80,52 @@ jobs:
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
-        run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+        run: xvfb-run -a cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1 --nocapture
       - name: Native WebView2 bookmark import UI
         if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
-        run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1
+        run: cargo test --locked native_bookmark_import_ui -- --ignored --test-threads=1 --nocapture
+      - name: Native WebKitGTK local player policy (no audio playback)
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked native_player_policy -- --ignored --test-threads=1 --nocapture
+      - name: Native WebView2 local player policy (no audio playback)
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: cargo test --locked native_player_policy -- --ignored --test-threads=1 --nocapture
+      - name: Native WebKitGTK local silent WAV decoder (muted, test fixture only)
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked native_player_silent_codec -- --ignored --test-threads=1 --nocapture
+      - name: Native WebView2 local silent WAV decoder (muted, test fixture only)
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: cargo test --locked native_player_silent_codec -- --ignored --test-threads=1 --nocapture
+      - name: Native WebKitGTK home note authority
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked native_home_note_authority -- --ignored --test-threads=1 --nocapture
+      - name: Native WebView2 home note authority
+        if: runner.os == 'Windows' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        run: cargo test --locked native_home_note_authority -- --ignored --test-threads=1 --nocapture
       - name: Native Linux adaptive energy
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
         timeout-minutes: 8
-        run: xvfb-run -a cargo test --locked native_linux_energy -- --ignored --test-threads=1
+        run: xvfb-run -a cargo test --locked native_linux_energy -- --ignored --test-threads=1 --nocapture
+      - name: Native Linux window icon
+        if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
+        working-directory: low-browser-rs
+        timeout-minutes: 2
+        run: xvfb-run -a cargo test --locked native_linux_window_icon -- --ignored --test-threads=1
       - name: Native WebKitGTK profile storage isolation
         if: runner.os == 'Linux' && !cancelled() && steps.workspace.conclusion == 'success'
         working-directory: low-browser-rs
@@ -158,11 +193,52 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $actual -ne "low-browser $version") { throw 'Binary version mismatch' }
           }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Release tag mismatch' }
+      - name: Verify Windows embedded and actual window icons
+        if: runner.os == 'Windows'
+        working-directory: low-browser-rs
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./tools/verify-windows-icon.ps1 -Binary ./target/release/low-browser.exe
       - name: Verify Windows ZIP and updater compatibility
         if: runner.os == 'Windows'
         working-directory: low-browser-rs
         shell: pwsh
         run: ./tools/package-windows.ps1
+      - name: Provision pinned Inno Setup compiler (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./tools/installer/provision-inno-ci.ps1
+      - name: Build Windows Setup candidate (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+        working-directory: low-browser-rs
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          # Keep Setup out of the cached Cargo target directory. A new run/attempt
+          # receives a fresh directory; the packager still refuses all overwrites.
+          $setupOutput = Join-Path $env:RUNNER_TEMP "low-browser-setup-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          ./tools/package-windows-setup.ps1 -Compiler $env:LOW_ISCC -Icon ./assets/low-browser.ico -OutputDirectory $setupOutput
+          "LOW_SETUP_OUTPUT=$setupOutput" >> $env:GITHUB_ENV
+      - name: Native Windows Setup install/uninstall acceptance (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+        working-directory: low-browser-rs
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          ./tools/installer/verify-windows-setup.ps1 -Setup (Join-Path $env:LOW_SETUP_OUTPUT 'low-browser-setup-windows-x86_64.exe') -Binary ./target/release/low-browser.exe -Version $version
+      - name: Upload Windows Setup candidate (PR or release tag)
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+        uses: actions/upload-artifact@v4
+        with:
+          name: low-browser-windows-setup-candidate
+          path: |
+            ${{ env.LOW_SETUP_OUTPUT }}/low-browser-setup-windows-x86_64.exe
+            ${{ env.LOW_SETUP_OUTPUT }}/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
       - name: Положить бинарник в артефакт (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -205,7 +281,7 @@ jobs:
 
   release:
     name: Публикация релиза
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -231,20 +307,35 @@ jobs:
         working-directory: artifacts
         shell: bash
         run: |
-          set -e
-          mkdir -p dist
-          for d in */; do
-            name="${d%/}"
-            echo "== $name"
-            if [ -f "$name/low-browser.exe" ]; then
-              (cd "$name" && zip -q -9 -r "../dist/low-browser-portable-windows-x86_64.zip" .)
-            elif [ -f "$name/low-browser" ]; then
-              (cd "$name" && chmod +x low-browser && tar -czf "../dist/low-browser-linux-x86_64.tar.gz" .)
-            fi
+          set -euo pipefail
+          win=low-browser-windows-x86_64
+          linux=low-browser-linux-x86_64
+          installer=low-browser-windows-setup-candidate
+          setup=low-browser-setup-windows-x86_64.exe
+          portable_zip=low-browser-portable-windows-x86_64.zip
+          linux_tgz=low-browser-linux-x86_64.tar.gz
+
+          # Use only this tag run's build artifacts. Compare the exact tested EXE
+          # to the one fixed-name, Windows-generated digest (LF or CRLF).
+          [[ -f "$installer/$setup" && ! -L "$installer/$setup" && -s "$installer/$setup" ]] || { echo 'Setup missing' >&2; exit 1; }
+          [[ -f "$installer/SHA256SUMS.txt" && ! -L "$installer/SHA256SUMS.txt" ]] || { echo 'Setup digest missing' >&2; exit 1; }
+          mapfile -t rows < "$installer/SHA256SUMS.txt"
+          [[ ${#rows[@]} -eq 1 ]] || { echo 'Expected one Setup digest' >&2; exit 1; }
+          digest=$(sha256sum -- "$installer/$setup")
+          [[ "${rows[0]%$'\r'}" == "${digest%% *}  $setup" ]] || { echo 'Setup digest or filename mismatch' >&2; exit 1; }
+
+          mkdir dist
+          for path in "$win/low-browser.exe" "$linux/low-browser" "$win/README-blocklist.txt" "$linux/README-blocklist.txt"; do
+            [[ -f "$path" && ! -L "$path" && -s "$path" ]] || { echo "Missing build output: $path" >&2; exit 1; }
           done
-          test -s dist/low-browser-portable-windows-x86_64.zip
-          test -s dist/low-browser-linux-x86_64.tar.gz
-          (cd dist && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
+          for path in "$win/portable.txt" "$linux/portable.txt"; do
+            [[ -f "$path" && ! -L "$path" ]] || { echo "Missing portable marker: $path" >&2; exit 1; }
+          done
+          (cd "$win" && zip -q -9 "../dist/$portable_zip" low-browser.exe README-blocklist.txt portable.txt)
+          (cd "$linux" && chmod +x low-browser && tar -czf "../dist/$linux_tgz" ./low-browser ./README-blocklist.txt ./portable.txt)
+          cp -- "$installer/$setup" "dist/$setup"
+          cmp -s -- "$installer/$setup" "dist/$setup"
+          (cd dist && sha256sum -- "$portable_zip" "$linux_tgz" "$setup" > SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt)
       - name: Создать релиз на GitHub
         working-directory: artifacts
         shell: bash
@@ -252,4 +343,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file "../releases/$TAG.md" dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "LOW-BROWSER $TAG" --notes-file "../releases/$TAG.md" \
+            dist/low-browser-portable-windows-x86_64.zip dist/low-browser-linux-x86_64.tar.gz \
+            dist/low-browser-setup-windows-x86_64.exe dist/SHA256SUMS.txt

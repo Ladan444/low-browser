@@ -1,6 +1,6 @@
 [package]
 name = "low-browser"
-version = "0.0.6"
+version = "0.0.7"
 description = "Браузер на Rust с терминальным интерфейсом и настраиваемой панелью вкладок"
 authors = ["Ladan444"]
 edition = "2021"
@@ -24,6 +24,9 @@ ureq = { version = "3", default-features = false, features = ["rustls", "socks-p
 sha2 = "0.11"
 semver = "1"
 base64 = "0.23.1"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+crc32fast = "=1.5.6"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 winit = "0.30"
@@ -43,6 +46,9 @@ webview2-com = "0.39.1"
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 zip = { version = "6", default-features = false, features = ["deflate"] }
 self-replace = "1"
+
+[build-dependencies]
+winresource = "=0.1.34"
 
 [profile.release]
 # Минимальный размер и расход памяти: без сжатия отладочной информации,

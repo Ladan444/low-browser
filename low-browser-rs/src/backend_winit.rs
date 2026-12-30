@@ -156,13 +156,27 @@ impl ApplicationHandler<AppEvent> for App {
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0));
         #[cfg(windows)]
-        let attributes = if crate::custom_frame() {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            attributes
-                .with_decorations(false)
-                .with_undecorated_shadow(true)
-        } else {
-            attributes
+        let attributes = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            use winit::window::Icon;
+            use wry::dpi::PhysicalSize;
+
+            // Use the same embedded multi-resolution icon as Explorer. Winit
+            // owns both HICONs for the lifetime of the window (ICON_SMALL/BIG).
+            let small = Icon::from_resource(1, Some(PhysicalSize::new(32, 32)))
+                .expect("LOW Browser's embedded window icon");
+            let big = Icon::from_resource(1, Some(PhysicalSize::new(256, 256)))
+                .expect("LOW Browser's embedded taskbar icon");
+            let attributes = attributes
+                .with_window_icon(Some(small))
+                .with_taskbar_icon(Some(big));
+            if crate::custom_frame() {
+                attributes
+                    .with_decorations(false)
+                    .with_undecorated_shadow(true)
+            } else {
+                attributes
+            }
         };
         let window = event_loop
             .create_window(attributes)

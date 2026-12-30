@@ -44,6 +44,10 @@ pub fn run(session: String) -> ! {
     };
 
     use tao::platform::unix::WindowExtUnix;
+    if let Err(error) = set_window_icon(window.gtk_window()) {
+        // Missing theme/decoder integration must not block a Linux session.
+        eprintln!("Не удалось установить иконку окна: {error}");
+    }
     let vbox = match window.default_vbox() {
         Some(vbox) => vbox,
         None => {
@@ -135,6 +139,27 @@ pub fn run(session: String) -> ! {
             _ => {}
         }
     });
+}
+
+fn set_window_icon(window: &impl IsA<gtk::Window>) -> Result<(), gtk::glib::Error> {
+    let image = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(include_bytes!(
+        "../assets/low-browser-icon.png"
+    )))?;
+    window.set_icon(Some(&image));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires native GTK display"]
+fn native_linux_window_icon() {
+    gtk::init().unwrap();
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    set_window_icon(&window).unwrap();
+    let icon = window.icon().expect("native GtkWindow icon");
+    assert_eq!((icon.width(), icon.height()), (256, 256));
+    assert!(icon.has_alpha());
+    window.close();
 }
 
 /// Создаёт webview внутри gtk::Fixed; WebContext общий у всех вкладок.

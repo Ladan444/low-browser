@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "settings": {
+    "search": "brave",
+    "homepage": "low://settings",
+    "block_ads": false,
+    "layout": {"sidebar_width": 236, "tab_width": 214, "edge": "top", "compact": true},
+    "theme": "custom",
+    "custom_palette": {"version": 1, "background": "#000000", "surface": "#222222", "text": "#ffffff", "muted": "#aaaaaa", "accent": "#dddddd", "border": "#777777"},
+    "ascii_art": {"rows": [" .,:;irsXA25hM#@"]},
+    "css_extension": null,
+    "power": {"mode": "normal", "cpu": 25, "ram": 1024, "discard": false}
+  },
+  "bookmarks": [{"title": "Original", "url": "https://fixture.invalid/existing"}]
+}
