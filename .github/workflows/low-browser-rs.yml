@@ -215,7 +215,12 @@ jobs:
         working-directory: low-browser-rs
         timeout-minutes: 5
         shell: pwsh
-        run: ./tools/package-windows-setup.ps1 -Compiler $env:LOW_ISCC -Icon ./assets/low-browser.ico
+        run: |
+          # Keep Setup out of the cached Cargo target directory. A new run/attempt
+          # receives a fresh directory; the packager still refuses all overwrites.
+          $setupOutput = Join-Path $env:RUNNER_TEMP "low-browser-setup-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          ./tools/package-windows-setup.ps1 -Compiler $env:LOW_ISCC -Icon ./assets/low-browser.ico -OutputDirectory $setupOutput
+          "LOW_SETUP_OUTPUT=$setupOutput" >> $env:GITHUB_ENV
       - name: Native Windows Setup install/uninstall acceptance (PR or release tag)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         working-directory: low-browser-rs
@@ -223,15 +228,15 @@ jobs:
         shell: pwsh
         run: |
           $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
-          ./tools/installer/verify-windows-setup.ps1 -Setup ./target/setup-candidate/low-browser-setup-windows-x86_64.exe -Binary ./target/release/low-browser.exe -Version $version
+          ./tools/installer/verify-windows-setup.ps1 -Setup (Join-Path $env:LOW_SETUP_OUTPUT 'low-browser-setup-windows-x86_64.exe') -Binary ./target/release/low-browser.exe -Version $version
       - name: Upload Windows Setup candidate (PR or release tag)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         uses: actions/upload-artifact@v4
         with:
           name: low-browser-windows-setup-candidate
           path: |
-            low-browser-rs/target/setup-candidate/low-browser-setup-windows-x86_64.exe
-            low-browser-rs/target/setup-candidate/SHA256SUMS.txt
+            ${{ env.LOW_SETUP_OUTPUT }}/low-browser-setup-windows-x86_64.exe
+            ${{ env.LOW_SETUP_OUTPUT }}/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
       - name: Положить бинарник в артефакт (Windows)
